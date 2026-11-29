@@ -219,7 +219,8 @@ def api_dashboard():
 def api_apartments():
     rows = core.get_all_apartments(
         include_archived=request.args.get("archived") == "1")
-    return jsonify([dict(r) for r in rows])
+    people = core.get_apartment_people()        # for the list search
+    return jsonify([{**dict(r), "people": people.get(r["id"], [])} for r in rows])
 
 
 @app.route("/api/apartments/import", methods=["POST"])

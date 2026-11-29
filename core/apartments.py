@@ -31,6 +31,34 @@ def get_all_apartments(include_archived=False):
     return rows
 
 
+def get_apartment_people():
+    """Everyone tied to each apartment — owner plus ALL residents (former ones
+    too) — keyed by apartment id. Feeds the apartment-list search, so a name,
+    EGN, phone or e-mail of anybody finds their apartment.
+
+    Returns {apt_id: [{"kind", "name", "egn", "phone", "email", "active"}, …]}.
+    The owner's own resident row (role 'owner') is skipped: the owner is
+    already listed once as kind 'owner'.
+    """
+    conn = get_connection()
+    people = {}
+    for o in conn.execute(
+            "SELECT apt_id, full_name, egn, phone, email FROM owners"):
+        people.setdefault(o["apt_id"], []).append({
+            "kind": "owner", "name": o["full_name"], "egn": o["egn"],
+            "phone": o["phone"], "email": o["email"], "active": 1})
+    for r in conn.execute("""
+            SELECT apt_id, full_name, egn, phone, email, role, active
+            FROM residents ORDER BY active DESC, full_name"""):
+        if r["role"] == "owner":
+            continue
+        people.setdefault(r["apt_id"], []).append({
+            "kind": "resident", "name": r["full_name"], "egn": r["egn"],
+            "phone": r["phone"], "email": r["email"], "active": r["active"]})
+    conn.close()
+    return people
+
+
 def get_apartments_with_residents():
     conn = get_connection()
     apartments = conn.execute(f"""

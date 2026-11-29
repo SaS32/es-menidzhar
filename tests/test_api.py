@@ -148,3 +148,30 @@ def test_backups_api(client):
 def test_ping_identifies_the_program(client):
     j = client.get("/api/ping").get_json()
     assert j["app"] == "es-menidzhar" and j["version"] == core.__version__
+
+
+def test_apartment_list_carries_people_for_search(client):
+    """The list search finds an apartment by anybody tied to it — owner or
+    resident, current or former — so the list must carry their details."""
+    apt = client.post("/api/apartments", json={"number": "5"}).get_json()["id"]
+    client.post(f"/api/apartments/{apt}/owner",
+                json={"full_name": "Мария Петрова", "egn": "7001011234",
+                      "phone": "0888 111 222", "lives_here": True})
+    rid = client.post("/api/residents",
+                      json={"apt_id": apt, "full_name": "Иван Петров",
+                            "egn": "9505054321", "phone": "+359 877 333 444"}
+                      ).get_json()["id"]
+    old = client.post("/api/residents", json={"apt_id": apt, "full_name": "Стар Наемател",
+                                              "role": "tenant"}).get_json()["id"]
+    core.update_resident(old, "Стар Наемател", None, None, None, "tenant", 0)  # moved out
+
+    people = client.get("/api/apartments").get_json()[0]["people"]
+    owners = [p for p in people if p["kind"] == "owner"]
+    residents = [p for p in people if p["kind"] == "resident"]
+    # The owner lives here, but is listed once — as the owner.
+    assert [(p["name"], p["egn"], p["phone"]) for p in owners] == \
+        [("Мария Петрова", "7001011234", "0888 111 222")]
+    assert sorted(p["name"] for p in residents) == ["Иван Петров", "Стар Наемател"]
+    assert next(p for p in residents if p["name"] == "Иван Петров")["egn"] == "9505054321"
+    assert next(p for p in residents if p["name"] == "Стар Наемател")["active"] == 0
+    assert rid
