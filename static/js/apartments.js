@@ -9,12 +9,47 @@ async function loadApartments() {
   renderAptList(_apartments);
 }
 
+// Phone numbers are typed every which way: "0888 123 456", "0888-123-456",
+// "+359 888 123 456", "00359888123456". Reduce to digits, national form.
+function normPhone(s) {
+  let d = String(s || "").replace(/\D/g, "");
+  if (d.startsWith("00359")) d = "0" + d.slice(5);
+  else if (d.startsWith("359")) d = "0" + d.slice(3);
+  return d;
+}
+
+// Does this person (owner or resident) match the search text?
+function personMatches(p, text, phone) {
+  if ((p.name  || "").toLowerCase().includes(text)) return true;
+  if ((p.email || "").toLowerCase().includes(text)) return true;
+  if ((p.egn   || "").includes(text)) return true;
+  // Phone: compared on digits only, and only once enough digits are typed —
+  // otherwise "1" would hit every phone in the building.
+  return phone.length >= 3 && normPhone(p.phone).includes(phone);
+}
+
+// Search: apartment number, owner and every resident (current and former)
+// by name, EGN, phone or e-mail. Returns null for no match, otherwise the
+// person to mention under the owner's name ("" when nothing extra to say).
+function aptMatch(r, text, phone) {
+  if (!text) return "";
+  if ((r.number || "").toLowerCase().includes(text)) return "";
+  if ((r.owner_name || "").toLowerCase().includes(text)) return "";
+  const people = r.people || [];
+  const hit = people.find(p => personMatches(p, text, phone));
+  if (!hit) return null;
+  if (hit.kind === "owner") return "";
+  return hit.active ? `живущ: ${hit.name}` : `бивш живущ: ${hit.name}`;
+}
+
 function renderAptList(rows) {
-  const search = document.getElementById("aptSearch")?.value.toLowerCase() || "";
-  const filtered = rows.filter(r =>
-    (r.number||"").toLowerCase().includes(search) ||
-    (r.owner_name||"").toLowerCase().includes(search)
-  );
+  const text = (document.getElementById("aptSearch")?.value || "").trim().toLowerCase();
+  const phone = /\d/.test(text) ? normPhone(text) : "";
+  const filtered = [];
+  for (const r of rows) {
+    const hint = aptMatch(r, text, phone);
+    if (hint !== null) filtered.push({ ...r, _hint: hint });
+  }
 
   const el = document.getElementById("aptListInner");
   if (!filtered.length) {
@@ -35,7 +70,8 @@ function renderAptList(rows) {
         <div class="apt-num">Ап. № ${esc(r.number)}${r.archived_at
           ? ' <span class="badge badge-gray">архивиран</span>' : ''}${r.verified_at
           ? ` <span class="apt-verified" title="Проверени данни · ${escAttr(r.verified_at)}">✓</span>` : ""}</div>
-        <div class="apt-name">${esc(r.owner_name)}</div>
+        <div class="apt-name">${esc(r.owner_name)}</div>${r._hint
+          ? `<div class="apt-meta">🔍 ${esc(r._hint)}</div>` : ""}
       </div>
       <div style="text-align:right">
         <div class="apt-meta">Ет. ${r.floor || '—'}</div>
@@ -530,7 +566,7 @@ function initApartmentsPage() {
           <input type="checkbox" ${_showArchived ? 'checked' : ''} onchange="_showArchived=this.checked;loadApartments()">
           <span>Покажи архивираните</span>
         </label>
-        <input class="search-input" id="aptSearch" placeholder="Търсене…" aria-label="Търсене по номер или собственик" oninput="renderAptList(_apartments)">
+        <input class="search-input" id="aptSearch" placeholder="Търсене: име, ЕГН, телефон…" aria-label="Търсене по номер, собственик или живущ — име, ЕГН, телефон, имейл" oninput="renderAptList(_apartments)">
         <button class="btn btn-secondary" onclick="showImportApts()" title="Много апартаменти наведнъж — от Excel или CSV">⬆ Импорт</button>
         <button class="btn btn-primary" onclick="showAddApt()">+ Нов апартамент</button>
       </div>
