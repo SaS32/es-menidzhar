@@ -1,3 +1,29 @@
+// ── Phone layout ──────────────────────────────────────────────
+// Keep the width in step with the @media rule in app.css.
+function isMobile() {
+  return window.matchMedia("(max-width: 860px)").matches;
+}
+
+// On phones every table row is shown as a card (see app.css), so each cell
+// needs its column name. Copied from the header whenever a table is rendered.
+function labelTables() {
+  const main = document.querySelector(".main");
+  const label = () => main.querySelectorAll(".table-wrap table").forEach(table => {
+    const heads = [...table.querySelectorAll("thead th")].map(th => th.textContent.trim());
+    table.querySelectorAll("tbody tr:not([data-labelled])").forEach(tr => {
+      tr.dataset.labelled = "1";
+      [...tr.children].forEach((td, i) => {
+        if (td.colSpan > 1) return;                       // "няма записи" row
+        td.dataset.label = heads[i] || "";
+        if (!heads[i] || td.querySelector("button, a.btn")) td.classList.add("cell-actions");
+        else if (td.textContent.trim() === "—") td.classList.add("cell-empty");
+      });
+    });
+  });
+  new MutationObserver(label).observe(main, { childList: true, subtree: true });
+  label();
+}
+
 // ── Toast ─────────────────────────────────────────────────────
 // Errors stay longer; any toast can be dismissed by clicking it.
 function toast(msg, type = "") {
@@ -63,7 +89,9 @@ function openModal(title, bodyHTML, onSave) {
   // marked data-autofocus), and select its content so it can be overwritten.
   const first = body.querySelector("[data-autofocus]") ||
                 body.querySelector("input:not([type=checkbox]):not([type=hidden]), select, textarea");
-  if (first) {
+  // On a phone focusing opens the keyboard over the form — only do it where
+  // there is one obvious field to fill in.
+  if (first && (!isMobile() || first.hasAttribute("data-autofocus"))) {
     first.focus();
     if (first.select && first.type !== "date" && first.type !== "month") first.select();
   }
@@ -121,8 +149,15 @@ function todayISO() {
 
 // Ask the server for a PDF and open it in a new tab.
 async function openGeneratedPdf(url) {
-  const r = await api.post(url, {});
-  window.open(`/api/reports/view/${encodeURIComponent(r.filename)}`, "_blank");
+  // Phones block a tab opened after waiting for the server, so there it is
+  // opened right on the tap and pointed at the file once it is ready.
+  const tab = isMobile() ? window.open("", "_blank") : null;
+  let r;
+  try { r = await api.post(url, {}); }
+  catch (e) { if (tab) tab.close(); throw e; }
+  const view = `/api/reports/view/${encodeURIComponent(r.filename)}`;
+  if (tab) tab.location.href = view;
+  else window.open(view, "_blank");
   return r.filename;
 }
 
