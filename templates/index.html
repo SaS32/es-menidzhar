@@ -2,7 +2,7 @@
 <html lang="bg">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>ЕС Мениджър</title>
 <link rel="icon" href="/static/icon.ico" sizes="any">
 <link rel="icon" href="/static/icon.png" type="image/png">
@@ -34,6 +34,10 @@
       <button class="nav-btn" data-page="reports" title="Отчети">
         <span class="nav-icon">📄</span><span class="nav-label">Отчети</span>
       </button>
+      <button class="nav-btn nav-more" id="navMore" aria-expanded="false" onclick="toggleMoreMenu()">
+        <span class="nav-icon">☰</span><span class="nav-label">Още</span>
+      </button>
+      <div class="nav-secondary">
       <button class="nav-btn" data-page="audit" title="Архив">
         <span class="nav-icon">📋</span><span class="nav-label">Архив</span>
       </button>
@@ -43,6 +47,7 @@
       <button class="nav-btn" data-page="help" title="Помощ">
         <span class="nav-icon">❓</span><span class="nav-label">Помощ</span>
       </button>
+      </div>
     </nav>
 
     <div class="sidebar-footer">
@@ -61,6 +66,8 @@
       <div class="version" id="appVersion">v{{ version }} · Flask</div>
     </div>
   </aside>
+
+  <div class="more-backdrop" onclick="toggleMoreMenu(false)"></div>
 
   <!-- Main content -->
   <main class="main">

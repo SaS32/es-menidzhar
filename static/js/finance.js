@@ -444,6 +444,9 @@ function switchFinTab(btn, tabId) {
   btn.classList.add("active");
   document.getElementById(tabId).classList.add("active");
   _finTab = tabId;
+  // The tab strip scrolls sideways on phones — keep the chosen tab visible.
+  const strip = btn.parentElement;
+  strip.scrollLeft = btn.offsetLeft - strip.offsetLeft - (strip.clientWidth - btn.offsetWidth) / 2;
 }
 
 // The page is re-rendered after every save, which would otherwise drop the

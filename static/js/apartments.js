@@ -80,10 +80,25 @@ function renderAptList(rows) {
     </div>`).join("");
 }
 
-async function selectApt(id) {
+// On phones the list and the detail are two separate screens.
+function hideAptDetail() {
+  document.querySelector("#page-apartments .split")?.classList.remove("show-detail");
+}
+
+function backToAptList() {
+  if (history.state && history.state.apt) history.back();
+  else hideAptDetail();
+}
+
+async function selectApt(id, push = true) {
+  if (push) pushScreen({ page: "apartments", apt: id });
   _selectedAptId = id;
   renderAptList(_apartments);
   await loadAptDetail(id);
+  // The user may have gone Back while this was loading.
+  if (_selectedAptId !== id || (isMobile() && _screen.apt !== id)) return;
+  document.querySelector("#page-apartments .split")?.classList.add("show-detail");
+  document.getElementById("aptDetail").scrollTop = 0;
 }
 
 async function loadAptDetail(id) {
@@ -98,6 +113,7 @@ async function loadAptDetail(id) {
 
   document.getElementById("aptDetail").innerHTML = `
     <div class="detail-header">
+      <button class="btn btn-secondary btn-sm mobile-back" onclick="backToAptList()">← Всички апартаменти</button>
       <div>
         <div class="detail-title">Апартамент № ${esc(apt.number)}</div>
         <div class="text-muted text-sm">Етаж ${apt.floor || '—'} · ${apt.area_m2 || '—'} м² · ${apt.ideal_parts || '—'} ид. ч.${apt.has_dog ? ` · ${apt.has_dog > 1 ? apt.has_dog + ' × ' : ''}🐕` : ''}${apt.uses_elevator === 0 ? ' · <span class="badge badge-gray">без асансьор</span>' : ''}</div>
@@ -153,8 +169,8 @@ async function loadAptDetail(id) {
                 <td>${r.active ? '<span class="badge badge-green">Активен</span>' : '<span class="badge badge-gray">Неактивен</span>'}</td>
                 <td>
                   <div class="flex gap-2">
-                    <button class="btn btn-secondary btn-sm btn-icon" onclick="editResident(${r.id},${apt.id})">✎</button>
-                    <button class="btn btn-danger btn-sm btn-icon" onclick="deleteResident(${r.id},${apt.id})">✕</button>
+                    <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editResident(${r.id},${apt.id})">✎</button>
+                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteResident(${r.id},${apt.id})">✕</button>
                   </div>
                 </td>
               </tr>`).join("") :
@@ -186,7 +202,7 @@ async function loadAptDetail(id) {
                       <option value="blocked" ${c.status==='blocked' ?'selected':''}>Блокиран</option>
                       <option value="lost"    ${c.status==='lost'    ?'selected':''}>Изгубен</option>
                     </select>
-                    <button class="btn btn-danger btn-sm btn-icon" onclick="deleteChip(${c.id},${apt.id})">✕</button>
+                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteChip(${c.id},${apt.id})">✕</button>
                   </div>
                 </td>
               </tr>`).join("") :
@@ -294,6 +310,8 @@ async function deleteApt(id) {
   _selectedAptId = null;
   _aptDetail = null;
   document.getElementById("aptDetail").innerHTML = `<div class="detail-empty">← Изберете апартамент</div>`;
+  hideAptDetail();
+  replaceScreen({ page: "apartments" });
   await loadApartments();
   toast(r.result === "archived" ? "Апартаментът е архивиран" : "Изтрито", "success");
 }
