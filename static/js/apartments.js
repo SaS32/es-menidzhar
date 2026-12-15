@@ -3,6 +3,9 @@ let _apartments = [];
 let _selectedAptId = null;
 let _showArchived = false;   // archived apartments are hidden unless asked for
 let _aptDetail = null;       // last loaded detail of the selected apartment
+let _aptFees = [];           // its fee rows — looked up by id from onclick handlers
+
+const APT_FEES_SHOWN = 24;   // months listed in the detail; older ones only if unpaid
 
 async function loadApartments() {
   _apartments = await api.get("/api/apartments" + (_showArchived ? "?archived=1" : ""));
@@ -108,6 +111,9 @@ async function loadAptDetail(id) {
   ]);
   _aptDetail = d;
   const apt = d.apartment;
+  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number }));
+  // An old debt must stay payable from here, so it is listed whatever its age.
+  const shownFees = _aptFees.filter((f, i) => i < APT_FEES_SHOWN || f.owed > 0.005);
   const owner = d.owner;
   const archived = !!apt.archived_at;
 
@@ -225,9 +231,9 @@ async function loadAptDetail(id) {
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th></tr></thead>
+          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th><th></th></tr></thead>
           <tbody>
-            ${st.fees.length ? st.fees.slice(0, 24).map(f => `
+            ${shownFees.length ? shownFees.map(f => `
               <tr>
                 <td>${esc(periodLabel(f.period))}</td>
                 <td>${fmt(f.final_amount)}</td>
@@ -235,13 +241,27 @@ async function loadAptDetail(id) {
                 <td>${f.owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(f.owed)}</span>` : '<span class="muted">—</span>'}</td>
                 <td>${feeStatusBadge(f.status)}</td>
                 <td class="muted">${esc(f.paid_date)}</td>
+                <td style="white-space:nowrap">
+                  ${f.owed > 0.005 ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payAptFee(${f.id},${apt.id})">✓ Плати</button>` : ''}
+                  ${f.paid_amount > 0 ? `<button class="btn btn-secondary btn-sm btn-icon" title="Квитанция (PDF)" aria-label="Квитанция" onclick="feeReceipt(${f.id})">🧾</button>` : ''}
+                </td>
               </tr>`).join("") :
-              `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text4)">Още няма начислени такси</td></tr>`}
+              `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text4)">Още няма начислени такси</td></tr>`}
           </tbody>
         </table>
       </div>
-      ${st.fees.length > 24 ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните 24 месеца — пълната история е в извлечението.</div>` : ''}
+      ${st.fees.length > shownFees.length ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните ${APT_FEES_SHOWN} месеца и по-старите неплатени — пълната история е в извлечението.</div>` : ''}
     </div>`;
+}
+
+// Same dialog and same server call as "✓ Плати" on the Finance page.
+function payAptFee(feeId, aptId) {
+  const fee = _aptFees.find(f => f.id === feeId);
+  if (!fee) return;
+  openPayDialog(fee, () => {
+    markPageStale("finance");
+    loadAptDetail(aptId);
+  });
 }
 
 async function aptStatementPdf(id) {

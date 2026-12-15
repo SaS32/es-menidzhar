@@ -507,7 +507,12 @@ async function generateFees() {
 // are pre-filled, so the common case is "✓ Плати" → Enter.
 function payFee(feeId) {
   const fee = _fees.find(f => f.id === feeId);
-  if (!fee) return;
+  if (fee) openPayDialog(fee, loadFinancePage);
+}
+
+// Shared by the Finance page and the apartment detail. `fee` needs id, period,
+// apt_number, final_amount and paid_amount; `onPaid` reloads the calling screen.
+function openPayDialog(fee, onPaid) {
   const owed = Math.max(0, Math.round((fee.final_amount - fee.paid_amount) * 100) / 100);
   openModal(`Плащане — Ап. ${fee.apt_number}, ${periodLabel(fee.period)}`, `
     <div style="margin-bottom:14px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px">
@@ -533,7 +538,7 @@ function payFee(feeId) {
       amount, date: formVal("pDate"), payment_method: pm
     });
     _rememberPm(pm);
-    closeModal(); loadFinancePage();
+    closeModal(); onPaid();
     toast(r.advance > 0
       ? `Платено ${fmt(r.applied)}; ${fmt(r.advance)} остават като аванс`
       : `Платено ${fmt(r.applied)}`, "success");

@@ -26,13 +26,21 @@ function switchPage(name, push = true) {
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   document.getElementById("page-" + name).classList.add("active");
 
-  // Init once; the dashboard reloads on every visit so its numbers stay fresh
+  // Init once; the dashboard reloads on every visit so its numbers stay fresh,
+  // and so does the open apartment — its fees may have been paid in Финанси
   if (!_initialized.has(name)) {
     PAGE_INITS[name]();
     _initialized.add(name);
   } else if (name === "dashboard") {
     loadDashboard();
+  } else if (name === "apartments" && _selectedAptId) {
+    loadAptDetail(_selectedAptId);
   }
+}
+
+// Data of another page was changed from here — rebuild it on the next visit.
+function markPageStale(name) {
+  _initialized.delete(name);
 }
 
 function refreshPage() {

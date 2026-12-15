@@ -93,6 +93,29 @@ def test_pay_and_documents(client, building):
     assert (st["total_billed"], st["total_paid"], st["total_owed"]) == (23.0, 23.0, 0.0)
 
 
+def test_pay_from_the_apartment_detail(client, building):
+    """The apartment detail lists fees from /statement and pays them by id, so
+    each row must carry what the payment dialog needs."""
+    a1, _ = building
+    core.generate_monthly_fees("2026-01")
+    core.generate_monthly_fees("2026-02")
+
+    def rows():
+        fees = client.get(f"/api/apartments/{a1}/statement").get_json()["fees"]
+        return {f["period"]: f for f in fees}
+
+    jan = rows()["2026-01"]
+    assert (jan["final_amount"], jan["paid_amount"], jan["owed"]) == (23.0, 0.0, 23.0)
+
+    # 30 for a fee of 23 → January is closed, 7 go towards February.
+    r = client.post(f"/api/finance/fees/{jan['id']}/pay",
+                    json={"amount": 30, "date": "2026-02-10", "payment_method": "cash"})
+    assert (r.get_json()["applied"], r.get_json()["advance"]) == (23.0, 7.0)
+    after = rows()
+    assert (after["2026-01"]["status"], after["2026-01"]["owed"]) == ("paid", 0.0)
+    assert (after["2026-02"]["status"], after["2026-02"]["owed"]) == ("partial", 16.0)
+
+
 def test_csv_export_opens_in_bulgarian_excel(client, building):
     core.generate_monthly_fees("2026-01")
     r = client.get("/api/export/fees/2026-01.csv")
