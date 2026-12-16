@@ -302,6 +302,16 @@ def api_apartment_detail(apt_id):
         "has_history": core.apartment_has_history(apt_id),
     })
 
+@app.route("/api/apartments/<int:apt_id>/payment-method", methods=["PUT"])
+def api_apartment_payment_method(apt_id):
+    """The usual payment method; empty = not chosen."""
+    d = body()
+    method = one_of(d, "payment_method", ("bank", "cash"), "Начин на плащане",
+                    required=False, default=None)
+    changed = core.set_payment_method(apt_id, method, d.get("update_unpaid") is True)
+    return jsonify({"ok": True, "fees_changed": changed})
+
+
 @app.route("/api/apartments/<int:apt_id>/verify", methods=["POST"])
 def api_verify_apartment(apt_id):
     """Mark the apartment's data as checked against reality — or undo the mark."""
@@ -512,11 +522,22 @@ def api_delete_advance_payment(adv_id):
     return jsonify({"ok": True,
                     "reversed_credit": core.delete_advance_payment(adv_id)})
 
+def _date_range_args():
+    """date_from/date_to from the query string — both or neither."""
+    a = request.args
+    if not a.get("date_from") and not a.get("date_to"):
+        return None, None
+    d_from, d_to = req_date(a, "date_from", "От дата"), req_date(a, "date_to", "До дата")
+    if d_from > d_to:
+        raise BadRequest("Началната дата е след крайната")
+    return d_from, d_to
+
+
 @app.route("/api/finance/transactions")
 def api_transactions():
     period = request.args.get("period")
     type_  = request.args.get("type")
-    rows = core.get_transactions(period, type_)
+    rows = core.get_transactions(period, type_, *_date_range_args())
     return jsonify([dict(r) for r in rows])
 
 @app.route("/api/finance/transactions", methods=["POST"])
@@ -699,12 +720,25 @@ def api_export_apartment_fees(apt_id):
 def api_export_transactions(period):
     if not PERIOD_RE.match(period):
         raise BadRequest("Периодът трябва да е във формат ГГГГ-ММ")
+    return _transactions_csv(period, core.get_transactions(period))
+
+
+@app.route("/api/export/transactions.csv")
+def api_export_transactions_range():
+    d_from, d_to = _date_range_args()
+    if not d_from:
+        raise BadRequest("Изберете начална и крайна дата")
+    return _transactions_csv(f"{d_from}_{d_to}",
+                             core.get_transactions(date_from=d_from, date_to=d_to))
+
+
+def _transactions_csv(name, transactions):
     rows = [(t["date"], "Приход" if t["type"] == "income" else "Разход",
              t["group_name"], t["category_name"], t["description"],
              _PM_BG.get(t["payment_method"] or "bank"), float(t["amount"] or 0))
-            for t in reversed(core.get_transactions(period))]
+            for t in reversed(transactions)]
     return _csv_response(
-        f"prihodi_razhodi_{period}.csv",
+        f"prihodi_razhodi_{name}.csv",
         ["Дата", "Тип", "Група", "Категория", "Описание", "Начин", "Сума"], rows)
 
 

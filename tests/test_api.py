@@ -165,6 +165,60 @@ def test_apartment_fees_csv(client, building):
     assert client.get("/api/export/apartment-fees/999.csv").status_code == 404
 
 
+def test_apartment_payment_method_goes_into_new_fees(client, building):
+    a1, a2 = building
+    core.set_apartment_verified(a1)
+    core.generate_monthly_fees("2026-01")
+    core.generate_monthly_fees("2026-02")
+    core.pay_fee(fee_of(a1, "2026-01")["id"], 5.0, "2026-01-10", "bank")     # part-paid by bank
+    url = f"/api/apartments/{a1}/payment-method"
+
+    # Only new fees by default.
+    r = client.put(url, json={"payment_method": "cash"})
+    assert r.get_json()["fees_changed"] == 0
+    core.generate_monthly_fees("2026-03")
+    assert [fee_of(a1, p)["payment_method"] for p in ("2026-01", "2026-02", "2026-03")] == \
+        ["bank", "bank", "cash"]
+    assert fee_of(a2, "2026-03")["payment_method"] == "bank"
+
+    # On request the unpaid ones too — never the one that carries real money.
+    assert client.put(url, json={"payment_method": "cash", "update_unpaid": True}
+                      ).get_json()["fees_changed"] == 1
+    assert [fee_of(a1, p)["payment_method"] for p in ("2026-01", "2026-02")] == ["bank", "cash"]
+    assert fee_of(a2, "2026-02")["payment_method"] == "bank"
+
+    apt = client.get(f"/api/apartments/{a1}/detail").get_json()["apartment"]
+    assert apt["payment_method"] == "cash" and apt["verified_at"]
+    # Editing the apartment does not reset it; an empty value clears it.
+    client.put(f"/api/apartments/{a1}", json={"number": "1"})
+    assert core.get_apartment(a1)["payment_method"] == "cash"
+    client.put(url, json={"payment_method": ""})
+    assert core.get_apartment(a1)["payment_method"] is None
+    assert client.put(url, json={"payment_method": "gold"}).status_code == 400
+    assert client.put("/api/apartments/999/payment-method",
+                      json={"payment_method": "cash"}).status_code == 404
+
+
+def test_transactions_between_two_dates(client):
+    for date, amount, kind in (("2025-12-31", 1, "expense"), ("2026-01-01", 2, "expense"),
+                               ("2026-03-31", 4, "expense"), ("2026-04-01", 8, "expense"),
+                               ("2026-02-10", 16, "income")):
+        core.add_transaction(kind, amount, date, None, "")
+    q = "date_from=2026-01-01&date_to=2026-03-31"
+    rows = client.get(f"/api/finance/transactions?{q}&type=expense").get_json()
+    assert [t["amount"] for t in rows] == [4, 2]
+    csv = client.get(f"/api/export/transactions.csv?{q}").data.decode("utf-8-sig")
+    assert [x[:10] for x in csv.strip().split("\r\n")[1:]] == \
+        ["2026-01-01", "2026-02-10", "2026-03-31"]
+    # The month view is unchanged.
+    assert len(client.get("/api/finance/transactions?period=2026-01").get_json()) == 1
+    for bad in ("date_from=2026-01-01", "date_from=x&date_to=2026-01-01",
+                "date_from=2026-02-01&date_to=2026-01-01"):
+        assert client.get(f"/api/finance/transactions?{bad}").status_code == 400
+        assert client.get(f"/api/export/transactions.csv?{bad}").status_code == 400
+    assert client.get("/api/export/transactions.csv").status_code == 400
+
+
 def test_csv_export_opens_in_bulgarian_excel(client, building):
     core.generate_monthly_fees("2026-01")
     r = client.get("/api/export/fees/2026-01.csv")

@@ -117,7 +117,8 @@ async function loadAptDetail(id) {
   if (_selectedAptId !== id) return;
   _aptDetail = d;
   const apt = d.apartment;
-  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number, credit_balance: st.credit_balance }));
+  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number,
+    apt_payment_method: apt.payment_method, credit_balance: st.credit_balance }));
   _aptAdvances = st.advances.map(a => ({ ...a, apt_number: apt.number }));
   const unpaidCount = _aptFees.filter(f => f.status !== "paid").length;
   // An old debt must stay payable from here, so it is listed whatever its age.
@@ -237,11 +238,20 @@ async function loadAptDetail(id) {
           <a class="btn btn-secondary btn-sm" href="/api/export/apartment-fees/${apt.id}.csv" title="Таксите на апартамента за всички месеци като файл за Excel">⬇ Excel</a>
           <button class="btn btn-secondary btn-sm" onclick="aptStatementPdf(${apt.id})"
                   title="Извлечение за всички месеци — може да се даде на собственика като известие">📄 Извлечение (PDF)</button>
-          <button class="btn btn-secondary btn-sm" onclick="recordAdvancePayment(${apt.id},_aptDetail.apartment.number,'apt')"
+          <button class="btn btn-secondary btn-sm" onclick="recordAdvancePayment(${apt.id},_aptDetail.apartment.number,'apt',_aptDetail.apartment.payment_method)"
                   title="Авансово плащане за апартамента">💳 Аванс</button>
           ${archived ? '' : `<button class="btn btn-primary btn-sm" onclick="generateAptFee()"
                   title="Такса за избран месец само за този апартамент">⟳ Генерирай такса</button>`}
         </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <label for="aptPm" class="text-sm">Обичаен начин на плащане:</label>
+        <select id="aptPm" class="period-select" title="Новите такси на апартамента се генерират с този начин на плащане"
+                onchange="setAptPaymentMethod(this.value)">
+          ${apt.payment_method ? '' : '<option value="" selected>— не е избран —</option>'}
+          ${_pmOptions(apt.payment_method || "none")}
+          ${apt.payment_method ? '<option value="">— без избор —</option>' : ''}
+        </select>
       </div>
       <div class="table-wrap">
         <table>
@@ -276,6 +286,26 @@ async function loadAptDetail(id) {
 function reloadAptFees() {
   markPageStale("finance");
   if (_selectedAptId) loadAptDetail(_selectedAptId);
+}
+
+// How the apartment usually pays. New fees are generated with it; for the
+// unpaid ones already there the user is asked.
+async function setAptPaymentMethod(method) {
+  const apt = _aptDetail.apartment;
+  const others = method ? _aptFees.filter(f => f.status !== "paid" &&
+    !(f.paid_amount - (f.credit_applied || 0) > 0.005) &&
+    (f.payment_method || "bank") !== method).length : 0;
+  const update_unpaid = others > 0 && await confirmDialog(
+    `Новите такси на ап. ${apt.number} ще се генерират с начин „${_pmLabel(method)}“.\n\n` +
+    `Да се смени ли и по вече генерираните неплатени такси (${others} бр.)? ` +
+    "Платените не се променят.",
+    { title: "Начин на плащане", okLabel: "Смени и по тях", noLabel: "Само за новите", danger: false });
+  try {
+    await api.put(`/api/apartments/${apt.id}/payment-method`, { payment_method: method, update_unpaid });
+    toast(method ? `Начин на плащане: ${_pmLabel(method)}` : "Начинът на плащане е изчистен", "success");
+  } finally {
+    reloadAptFees();   // on failure too: the list must show what is stored
+  }
 }
 
 // "Генерирай таксите" for this apartment only — e.g. it was added after the

@@ -267,7 +267,7 @@ def init_db():
         )
 
     # ── Migrations — add columns added after initial release ────
-    for tbl, col, col_type in [
+    migrations = [
         ("owners", "egn", "TEXT"),
         ("residents", "egn", "TEXT"),
         ("apartments", "has_dog", "INTEGER DEFAULT 0"),
@@ -288,9 +288,21 @@ def init_db():
         # Archived apartments keep their financial history but drop out of
         # the lists and of fee generation. NULL = active.
         ("apartments", "archived_at", "TEXT"),
-    ]:
-        existing = [r[1] for r in c.execute(f"PRAGMA table_info({tbl})").fetchall()]
-        if col not in existing:
+        # How the apartment usually pays: 'bank' / 'cash'. NULL = not chosen.
+        ("apartments", "payment_method", "TEXT"),
+    ]
+
+    def _has_column(tbl, col):
+        return col in [r[1] for r in c.execute(f"PRAGMA table_info({tbl})").fetchall()]
+
+    # Real data about to change shape → keep a copy of it as it was. The daily
+    # backup is not enough: it may have been made hours ago.
+    if (any(not _has_column(t, col) for t, col, _ in migrations)
+            and c.execute("SELECT COUNT(*) FROM apartments").fetchone()[0]):
+        backup_now(keep=10**6, tag="predi-obnovyavane")
+
+    for tbl, col, col_type in migrations:
+        if not _has_column(tbl, col):
             c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_type}")
             # Backfill: fees marked paid before paid_amount existed were paid
             # in full, so received money equals the billed amount.

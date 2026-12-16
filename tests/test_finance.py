@@ -287,6 +287,27 @@ def test_egn_never_reaches_the_audit_log(db):
     assert "'egn': '***'" in log
 
 
+def test_upgrade_adds_the_column_and_keeps_a_copy(building):
+    """A 2.8 database: no apartments.payment_method. Data must come through
+    untouched, with a copy of the original next to it."""
+    core.generate_monthly_fees("2026-01")
+    conn = core.database.get_connection()
+    conn.execute("ALTER TABLE apartments DROP COLUMN payment_method")
+    conn.commit()
+    before = [tuple(r) for r in conn.execute("SELECT * FROM monthly_fees")]
+    apts = [tuple(r) for r in conn.execute("SELECT * FROM apartments")]
+    conn.close()
+
+    core.init_db()
+    core.init_db()      # second start: nothing left to do, no second copy
+    conn = core.database.get_connection()
+    assert [tuple(r) for r in conn.execute("SELECT * FROM monthly_fees")] == before
+    assert [tuple(r) for r in conn.execute("SELECT * FROM apartments")] == [a + (None,) for a in apts]
+    conn.close()
+    copies = [b for b in core.list_backups() if "predi-obnovyavane" in b["name"]]
+    assert len(copies) == 1
+
+
 def test_backup_and_restore_round_trip(db):
     core.create_apartment("1", 1, 50, 3.0, 0, "")
     name = core.backup_now()

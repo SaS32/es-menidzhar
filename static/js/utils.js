@@ -110,7 +110,7 @@ function confirmDialog(message, opts = {}) {
         <div class="modal-header"><h3>${escAttr(opts.title || "Потвърждение")}</h3></div>
         <div class="modal-body" style="font-size:13px;line-height:1.5;white-space:pre-line">${escAttr(message)}</div>
         <div class="modal-footer">
-          <button class="btn btn-secondary" data-act="no">Отказ</button>
+          <button class="btn btn-secondary" data-act="no">${escAttr(opts.noLabel || "Отказ")}</button>
           <button class="btn ${opts.danger === false ? 'btn-primary' : 'btn-danger'}" data-act="yes">${escAttr(opts.okLabel || "Изтрий")}</button>
         </div>
       </div>`;

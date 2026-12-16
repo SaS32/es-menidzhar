@@ -8,6 +8,7 @@ let _txns = [];      // income + expense rows of the period — looked up by id 
 let _balances = {};  // safe / bank / total + opening balances
 let _finTab = "tab-fees";  // active tab — restored after every reload
 let _feeFilter = "all";    // "all" | "unpaid"
+let _txnRange = null;      // Приходи/Разходи: null = the month on screen, else {preset, from, to}
 
 const FIN_MONTHS_AHEAD = 3;   // future months offered in the period selector
 
@@ -78,6 +79,86 @@ function _defaultDate() {
   return today.slice(0, 7) === _finPeriod ? today : `${_finPeriod}-01`;
 }
 
+// The method a payment dialog starts on: what the apartment usually pays by,
+// and where that was never chosen — the method used last.
+function _aptPm(aptPm) {
+  return aptPm || _lastPm();
+}
+// A fee nothing was paid on carries the method it was generated with (or given
+// by hand); on a part-paid one the field describes the earlier instalment.
+function _payPm(fee) {
+  const untouched = !(fee.paid_amount - (fee.credit_applied || 0) > 0.005);
+  return _aptPm(fee.apt_payment_method && untouched ? fee.payment_method : fee.apt_payment_method);
+}
+
+// ── Period of the Приходи / Разходи tabs ──────────────────────
+const TXN_PRESETS = {
+  month:  "Избраният месец",
+  last3:  "Последните 3 месеца",
+  last12: "Последните 12 месеца",
+  year:   "Тази година",
+  prev:   "Миналата година",
+  custom: "От дата до дата…",
+};
+
+function _presetRange(preset) {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  const iso = (yy, mm, day) => {           // day 0 = last day of the month before
+    const d = new Date(yy, mm, day);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  if (preset === "last3")  return [iso(y, m - 2, 1),  iso(y, m + 1, 0)];
+  if (preset === "last12") return [iso(y, m - 11, 1), iso(y, m + 1, 0)];
+  if (preset === "year")   return [`${y}-01-01`, `${y}-12-31`];
+  if (preset === "prev")   return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+  // custom: start from what is on screen now
+  return _txnRange ? [_txnRange.from, _txnRange.to] : _periodRange(_finPeriod);
+}
+
+function setTxnPreset(preset) {
+  const [from, to] = _presetRange(preset);
+  _txnRange = preset === "month" ? null : { preset, from, to };
+  loadFinancePage();
+}
+
+// The dates apply on "Покажи", not while they are being typed.
+function applyTxnDates(el) {
+  const bar = el.closest(".txn-range");
+  const from = bar.querySelector(".txn-from").value, to = bar.querySelector(".txn-to").value;
+  if (!from || !to) { toast("Изберете начална и крайна дата", "error"); return; }
+  if (from > to) { toast("Началната дата е след крайната", "error"); return; }
+  _txnRange = { preset: "custom", from, to };
+  loadFinancePage();
+}
+
+function _fmtDate(iso) {
+  return iso.split("-").reverse().join(".");
+}
+
+// Shown in both tabs; they share one period, so income and expenses compare.
+function _txnRangeBar() {
+  const preset = _txnRange ? _txnRange.preset : "month";
+  return `
+    <div class="txn-range" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <select class="period-select" aria-label="Период" onchange="setTxnPreset(this.value)">
+        ${Object.entries(TXN_PRESETS).map(([k, label]) =>
+          `<option value="${k}" ${k === preset ? "selected" : ""}>${k === "month" ? `${esc(periodLabel(_finPeriod))} (избраният месец)` : label}</option>`).join("")}
+      </select>
+      ${preset === "custom" ? `
+        <input type="date" class="period-select txn-from" aria-label="От дата" value="${escAttr(_txnRange.from)}" onkeydown="if(event.key==='Enter')applyTxnDates(this)">
+        <span class="text-muted">—</span>
+        <input type="date" class="period-select txn-to" aria-label="До дата" value="${escAttr(_txnRange.to)}" onkeydown="if(event.key==='Enter')applyTxnDates(this)">
+        <button class="btn btn-secondary btn-sm" onclick="applyTxnDates(this)">Покажи</button>` : ''}
+      <a class="btn btn-secondary btn-sm" href="${_txnRange
+        ? `/api/export/transactions.csv?date_from=${_txnRange.from}&date_to=${_txnRange.to}`
+        : `/api/export/transactions/${_finPeriod}.csv`}" title="Приходи и разходи за периода като файл за Excel">⬇ Excel</a>
+    </div>`;
+}
+
+function _txnPeriodText() {
+  return _txnRange ? `${_fmtDate(_txnRange.from)} – ${_fmtDate(_txnRange.to)}` : periodLabel(_finPeriod);
+}
+
 // Move the period select one entry forward/back (+1 = older month, −1 = newer)
 function shiftPeriod(delta) {
   const sel = document.getElementById("finPeriod");
@@ -121,6 +202,14 @@ function _feeUntouched(f) {
   return f.status === "pending" && !(f.paid_amount > 0) && !(f.credit_applied > 0);
 }
 
+// "По банка" / "В брой" under the status. Left out where it would be only the
+// built-in default: nothing paid yet and no method chosen for the apartment.
+function _feePmNote(f) {
+  const paidByHand = f.paid_amount - (f.credit_applied || 0) > 0.005;
+  const known = paidByHand || (f.status !== "paid" && f.apt_payment_method);
+  return known ? `<div class="text-muted text-sm" style="white-space:nowrap">${_pmLabel(f.payment_method)}</div>` : "";
+}
+
 function _feeRow(f, scope = "month") {
   const owed = Math.max(0, f.final_amount - f.paid_amount);
   const unpaid = f.status !== "paid";
@@ -138,7 +227,7 @@ function _feeRow(f, scope = "month") {
       <td>${f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : '<span class="muted">—</span>'}</td>
       <td>${owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : '<span class="muted">—</span>'}</td>
       ${inApt ? '' : `<td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : '<span class="muted">—</span>'}</td>`}
-      <td>${feeStatusBadge(f.status)}</td>
+      <td>${feeStatusBadge(f.status)}${_feePmNote(f)}</td>
       ${inApt ? `<td class="muted">${esc(f.paid_date)}</td>` : ''}
       <td style="white-space:nowrap">
         ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${arg})">✓ Плати</button>` : ''}
@@ -171,13 +260,15 @@ function _advanceRow(a, scope = "month") {
 
 async function loadFinancePage() {
   const [dFrom, dTo] = _periodRange(_finPeriod);
+  const txnQuery = _txnRange
+    ? `date_from=${_txnRange.from}&date_to=${_txnRange.to}` : `period=${_finPeriod}`;
   const [categories, summary, fees, expenses, income, advances, fs, transfers, cash, balances] =
     await Promise.all([
       api.get("/api/finance/categories"),
       api.get(`/api/finance/summary/${_finPeriod}`),
       api.get(`/api/finance/fees/${_finPeriod}`),
-      api.get(`/api/finance/transactions?period=${_finPeriod}&type=expense`),
-      api.get(`/api/finance/transactions?period=${_finPeriod}&type=income`),
+      api.get(`/api/finance/transactions?${txnQuery}&type=expense`),
+      api.get(`/api/finance/transactions?${txnQuery}&type=income`),
       api.get("/api/finance/advance-payments"),
       api.get(`/api/finance/fee-settings?period=${_finPeriod}`),
       api.get(`/api/finance/transfers?date_from=${dFrom}&date_to=${dTo}`),
@@ -271,32 +362,32 @@ async function loadFinancePage() {
 
       <!-- Expenses tab -->
       <div class="tab-content" id="tab-expenses">
-        <div class="flex-between" style="margin-bottom:12px">
-          <a class="btn btn-secondary btn-sm" href="/api/export/transactions/${_finPeriod}.csv" title="Приходи и разходи за месеца като файл за Excel">⬇ Excel</a>
+        <div class="flex-between" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          ${_txnRangeBar()}
           <button class="btn btn-primary btn-sm" onclick="addTransaction('expense')">+ Нов разход</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Дата</th><th>Категория</th><th>Описание</th><th>Плащане</th><th>Сума</th><th></th></tr></thead>
-            <tbody>${expenses.length ? _txnRows(expenses, "red") : _emptyRow(6, "Няма разходи")}</tbody>
+            <tbody>${expenses.length ? _txnRows(expenses, "red") : _emptyRow(6, `Няма разходи за ${esc(_txnPeriodText())}`)}</tbody>
           </table>
         </div>
-        <div class="totals-bar">Общо разходи: <strong style="color:var(--red);margin-left:4px">${fmt(expenses.reduce((s,t)=>s+t.amount,0))}</strong></div>
+        <div class="totals-bar">Общо разходи за ${esc(_txnPeriodText())} (${expenses.length} бр.): <strong style="color:var(--red);margin-left:4px">${fmt(expenses.reduce((s,t)=>s+t.amount,0))}</strong></div>
       </div>
 
       <!-- Income tab -->
       <div class="tab-content" id="tab-income">
-        <div class="flex-between" style="margin-bottom:12px">
-          <a class="btn btn-secondary btn-sm" href="/api/export/transactions/${_finPeriod}.csv" title="Приходи и разходи за месеца като файл за Excel">⬇ Excel</a>
+        <div class="flex-between" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          ${_txnRangeBar()}
           <button class="btn btn-primary btn-sm" onclick="addTransaction('income')">+ Нов приход</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Дата</th><th>Категория</th><th>Описание</th><th>Плащане</th><th>Сума</th><th></th></tr></thead>
-            <tbody>${income.length ? _txnRows(income, "green") : _emptyRow(6, "Няма приходи")}</tbody>
+            <tbody>${income.length ? _txnRows(income, "green") : _emptyRow(6, `Няма приходи за ${esc(_txnPeriodText())}`)}</tbody>
           </table>
         </div>
-        <div class="totals-bar">Общо приходи (ръчни): <strong style="color:var(--green);margin-left:4px">${fmt(income.reduce((s,t)=>s+t.amount,0))}</strong></div>
+        <div class="totals-bar" title="Без таксите и авансите — те са в своите табове">Общо приходи (ръчни) за ${esc(_txnPeriodText())} (${income.length} бр.): <strong style="color:var(--green);margin-left:4px">${fmt(income.reduce((s,t)=>s+t.amount,0))}</strong></div>
       </div>
 
       <!-- Advances tab -->
@@ -543,7 +634,7 @@ function payFee(feeId, scope) {
       <div class="form-group"><label for="pAmt">Получена сума (€)</label><input id="pAmt" inputmode="decimal" value="${owed.toFixed(2).replace('.', ',')}" data-autofocus></div>
       <div class="form-group"><label for="pDate">Дата</label><input id="pDate" type="date" value="${todayISO()}"></div>
       <div class="form-group"><label for="pPm">Начин на плащане</label>
-        <select id="pPm">${_pmOptions(_lastPm())}</select>
+        <select id="pPm">${_pmOptions(_payPm(fee))}</select>
       </div>
     </div>
     <div style="margin-top:10px;font-size:12px;color:var(--text3);line-height:1.5">
@@ -647,7 +738,8 @@ function _txnPayload() {
 // Tell the user where the entry went if its date is outside the month on screen.
 function _txnSavedToast(date) {
   const p = date.slice(0, 7);
-  toast(p === _finPeriod ? "Записано" : `Записано в ${periodLabel(p)} — по датата на записа`, "success");
+  const visible = _txnRange ? date >= _txnRange.from && date <= _txnRange.to : p === _finPeriod;
+  toast(visible ? "Записано" : `Записано в ${periodLabel(p)} — по датата на записа`, "success");
 }
 
 function addTransaction(type) {
@@ -736,17 +828,17 @@ function editOpeningBalances() {
 // ── Advance payments ──────────────────────────────────────────
 function recordFeeAdvance(feeId) {
   const fee = _fees.find(f => f.id === feeId);
-  if (fee) recordAdvancePayment(fee.apt_id, fee.apt_number);
+  if (fee) recordAdvancePayment(fee.apt_id, fee.apt_number, "month", fee.apt_payment_method);
 }
 
-function recordAdvancePayment(apt_id, apt_number, scope) {
+function recordAdvancePayment(apt_id, apt_number, scope, aptPm) {
   const { reload } = _feeScope(scope);
   openModal(`Авансово плащане — Ап. ${apt_number}`, `
     <div class="form-grid">
       <div class="form-group"><label for="advAmt">Сума (€)</label><input id="advAmt" inputmode="decimal" placeholder="0,00" data-autofocus></div>
       <div class="form-group"><label for="advDate">Дата</label><input id="advDate" type="date" value="${todayISO()}"></div>
       <div class="form-group"><label for="advPm">Начин на плащане</label>
-        <select id="advPm">${_pmOptions(_lastPm())}</select>
+        <select id="advPm">${_pmOptions(_aptPm(aptPm))}</select>
       </div>
       <div class="form-group full"><label for="advNote">Бележка</label><input id="advNote" placeholder="По желание"></div>
     </div>

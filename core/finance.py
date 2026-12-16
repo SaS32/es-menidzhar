@@ -176,7 +176,7 @@ def generate_monthly_fees(period, regenerate=False, apt_id=None):
 
     # Step 2 – load each apartment with its active-resident count and dog count
     apartments = conn.execute("""
-        SELECT a.id, a.has_dog, a.uses_elevator,
+        SELECT a.id, a.has_dog, a.uses_elevator, a.payment_method,
                COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS res_count
         FROM apartments a
         LEFT JOIN residents r ON r.apt_id = a.id
@@ -217,11 +217,13 @@ def generate_monthly_fees(period, regenerate=False, apt_id=None):
             INSERT INTO monthly_fees
               (apt_id, period, residents_count, has_dog, uses_elevator,
                fixed_fee, per_resident_fee, dog_fee, elevator_fee,
-               calculated_amount, adjustment, adjustment_note, final_amount, status)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')
+               calculated_amount, adjustment, adjustment_note, final_amount,
+               payment_method, status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')
         """, (apt["id"], period, res, dogs, elev,
               fs["fixed_fee"], fs["per_resident_fee"], fs["dog_fee"], elev_fee,
-              amount, adj, adj_note, calculate_final_amount(amount, adj)))
+              amount, adj, adj_note, calculate_final_amount(amount, adj),
+              apt["payment_method"] or "bank"))
         created += 1
 
     conn.execute(
@@ -273,6 +275,7 @@ def get_monthly_fees(period):
     conn = get_connection()
     rows = conn.execute("""
         SELECT mf.*, a.number AS apt_number,
+               a.payment_method AS apt_payment_method,
                COALESCE((
                    SELECT SUM(ap.remaining)
                    FROM advance_payments ap
@@ -673,7 +676,9 @@ def add_transaction(type_, amount, date, category_id, description, period=None, 
     return fid
 
 
-def get_transactions(period=None, type_filter=None):
+def get_transactions(period=None, type_filter=None, date_from=None, date_to=None):
+    """Income/expense rows of a month (`period`) or between two dates,
+    inclusive (YYYY-MM-DD), newest first."""
     conn = get_connection()
     q = """
         SELECT f.*, ec.name AS category_name, ec.group_name,
@@ -687,6 +692,12 @@ def get_transactions(period=None, type_filter=None):
     if period:
         q += " AND f.period=?"
         params.append(period)
+    if date_from:
+        q += " AND f.date>=?"
+        params.append(date_from)
+    if date_to:
+        q += " AND f.date<=?"
+        params.append(date_to)
     if type_filter:
         q += " AND f.type=?"
         params.append(type_filter)
