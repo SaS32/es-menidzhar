@@ -170,6 +170,7 @@ function buildPeriods(count = 24, ahead = 0) {
   for (let i = -ahead; i < count; i++) {
     let y = now.getFullYear(), m = now.getMonth() + 1 - i;
     while (m <= 0) { m += 12; y--; }
+    while (m > 12) { m -= 12; y++; }
     periods.push(`${y}-${String(m).padStart(2, "0")}`);
   }
   return periods;
