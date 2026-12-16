@@ -116,6 +116,55 @@ def test_pay_from_the_apartment_detail(client, building):
     assert (after["2026-02"]["status"], after["2026-02"]["owed"]) == ("partial", 16.0)
 
 
+def test_generate_and_delete_for_one_apartment_only(client, building):
+    a1, a2 = building
+    url = "/api/finance/fees/generate/2026-01"
+    assert client.post(url, json={"apt_id": a1}).get_json()["generated"] == 1
+    assert [f["apt_id"] for f in client.get("/api/finance/fees/2026-01").get_json()] == [a1]
+
+    # The building-wide button then fills in the rest.
+    assert client.post(url, json={}).get_json()["generated"] == 1
+    other = fee_of(a2, "2026-01")
+
+    # Recalculated for one apartment; the other one's row is the very same.
+    core.add_resident(a1, "Нов Живущ", "", "", "", "resident")
+    core.add_resident(a2, "Друг Живущ", "", "", "", "resident")
+    client.post(url, json={"apt_id": a1, "regenerate": True})
+    assert fee_of(a1, "2026-01")["final_amount"] == 28.0
+    assert fee_of(a2, "2026-01") == other
+
+    # A broken id must never turn into "the whole building".
+    for bad in ("abc", ""):
+        assert client.delete(f"/api/finance/fees/2026-01?apt_id={bad}").status_code == 400
+        assert client.post(url, json={"apt_id": bad, "regenerate": True}).status_code == 400
+    assert client.post(url, json={"apt_id": 999}).status_code == 404
+
+    assert client.delete(f"/api/finance/fees/2026-01?apt_id={a1}").get_json()["deleted"] == 1
+    assert [f["apt_id"] for f in client.get("/api/finance/fees/2026-01").get_json()] == [a2]
+
+
+def test_generating_for_one_apartment_uses_its_advance(client, building):
+    a1, _ = building
+    core.record_advance_payment(a1, 30.0, "2026-01-05", "", "cash")
+    client.post("/api/finance/fees/generate/2026-01", json={"apt_id": a1})
+    assert fee_of(a1, "2026-01")["status"] == "paid"
+    # Money on it → not deleted.
+    r = client.delete(f"/api/finance/fees/2026-01?apt_id={a1}").get_json()
+    assert (r["deleted"], r["kept"]) == (0, 1)
+
+
+def test_apartment_fees_csv(client, building):
+    a1, _ = building
+    core.generate_monthly_fees("2026-01")
+    core.generate_monthly_fees("2026-02")
+    text = client.get(f"/api/export/apartment-fees/{a1}.csv").data.decode("utf-8-sig")
+    lines = text.strip().split("\r\n")
+    assert lines[0].startswith("Месец;")
+    assert [x[:7] for x in lines[1:]] == ["2026-02", "2026-01"]
+    assert "23,00" in lines[1]
+    assert client.get("/api/export/apartment-fees/999.csv").status_code == 404
+
+
 def test_csv_export_opens_in_bulgarian_excel(client, building):
     core.generate_monthly_fees("2026-01")
     r = client.get("/api/export/fees/2026-01.csv")

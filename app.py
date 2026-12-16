@@ -410,12 +410,25 @@ def api_monthly_fees(period):
     rows = core.get_monthly_fees(period)
     return jsonify([dict(r) for r in rows])
 
+def _active_apartment(apt_id):
+    """The id, once it is known to be an apartment that can get fees."""
+    apt = core.get_apartment(apt_id)
+    if apt is None:
+        abort(404, description="Апартаментът не е намерен")
+    if apt["archived_at"]:
+        raise BadRequest("Апартаментът е архивиран — не получава нови такси")
+    return apt_id
+
+
 @app.route("/api/finance/fees/<period>", methods=["DELETE"])
 def api_delete_unpaid_fees(period):
     """Undo a generation made by mistake — only fees with no payment go."""
     if not PERIOD_RE.match(period):
         raise BadRequest("Периодът трябва да е във формат ГГГГ-ММ")
-    return jsonify({"ok": True, **core.delete_unpaid_fees(period)})
+    # A malformed apt_id must be refused: ignoring it would widen the deletion
+    # from one apartment to the whole building.
+    apt_id = req_int(request.args, "apt_id", "Апартамент") if "apt_id" in request.args else None
+    return jsonify({"ok": True, **core.delete_unpaid_fees(period, apt_id)})
 
 
 @app.route("/api/finance/fees/generate/<period>", methods=["POST"])
@@ -424,6 +437,13 @@ def api_generate_fees(period):
         raise BadRequest("Периодът трябва да е във формат ГГГГ-ММ")
     b = request.get_json(silent=True) or {}
     regenerate = bool(b.get("regenerate", False))
+    if "apt_id" in b:   # one apartment only
+        apt_id = _active_apartment(req_int(b, "apt_id", "Апартамент"))
+        count = core.generate_monthly_fees(period, regenerate=regenerate, apt_id=apt_id)
+        for f in core.get_apartment_statement(apt_id)["fees"]:
+            if f["period"] == period:
+                core.apply_credit_to_fee(f["id"])
+        return jsonify({"generated": count})
     count = core.generate_monthly_fees(period, regenerate=regenerate)
     core.apply_credits_for_period(period)
     return jsonify({"generated": count})
@@ -654,6 +674,23 @@ def api_export_fees(period):
     return _csv_response(
         f"taksi_{period}.csv",
         ["Апартамент", "Живущи", "Кучета", "Изчислена", "Корекция", "Причина",
+         "Крайна", "Платено", "Дължимо", "Статус", "Дата на плащане", "Начин"],
+        rows)
+
+
+@app.route("/api/export/apartment-fees/<int:apt_id>.csv")
+def api_export_apartment_fees(apt_id):
+    """The fees of one apartment for all months, newest first."""
+    rows = [(f["period"], f["residents_count"], f["has_dog"],
+             float(f["calculated_amount"] or 0), float(f["adjustment"] or 0),
+             f["adjustment_note"], float(f["final_amount"] or 0),
+             float(f["paid_amount"] or 0), float(max(0.0, f["owed"] or 0)),
+             _STATUS_BG.get(f["status"], f["status"]), f["paid_date"],
+             _PM_BG.get(f["payment_method"] or "bank"))
+            for f in core.get_apartment_statement(apt_id)["fees"]]
+    return _csv_response(
+        f"taksi_apartament_{apt_id}.csv",
+        ["Месец", "Живущи", "Кучета", "Изчислена", "Корекция", "Причина",
          "Крайна", "Платено", "Дължимо", "Статус", "Дата на плащане", "Начин"],
         rows)
 

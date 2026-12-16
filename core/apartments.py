@@ -235,7 +235,8 @@ def get_apartment_statement(apt_id):
         raise NotFound("Апартаментът не е намерен")
     conn = get_connection()
     fees = conn.execute("""
-        SELECT id, period, final_amount, paid_amount, credit_applied, status,
+        SELECT id, apt_id, period, residents_count, has_dog, uses_elevator,
+               calculated_amount, final_amount, paid_amount, credit_applied, status,
                paid_date, payment_method, adjustment, adjustment_note,
                ROUND(final_amount - paid_amount, 2) AS owed
         FROM monthly_fees WHERE apt_id=? ORDER BY period DESC

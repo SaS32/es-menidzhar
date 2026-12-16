@@ -4,6 +4,9 @@ let _selectedAptId = null;
 let _showArchived = false;   // archived apartments are hidden unless asked for
 let _aptDetail = null;       // last loaded detail of the selected apartment
 let _aptFees = [];           // its fee rows — looked up by id from onclick handlers
+let _aptAdvances = [];       // its advance payments — same
+let _aptUnpaidOnly = false;  // "Само неплатени" over the fees
+let _aptAllMonths = false;   // whole history instead of the last months
 
 const APT_FEES_SHOWN = 24;   // months listed in the detail; older ones only if unpaid
 
@@ -95,6 +98,7 @@ function backToAptList() {
 
 async function selectApt(id, push = true) {
   if (push) pushScreen({ page: "apartments", apt: id });
+  if (_selectedAptId !== id) _aptAllMonths = false;
   _selectedAptId = id;
   renderAptList(_apartments);
   await loadAptDetail(id);
@@ -109,11 +113,16 @@ async function loadAptDetail(id) {
     api.get(`/api/apartments/${id}/detail`),
     api.get(`/api/apartments/${id}/statement`),
   ]);
+  // Another apartment was opened meanwhile — do not draw this one over it.
+  if (_selectedAptId !== id) return;
   _aptDetail = d;
   const apt = d.apartment;
-  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number }));
+  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number, credit_balance: st.credit_balance }));
+  _aptAdvances = st.advances.map(a => ({ ...a, apt_number: apt.number }));
+  const unpaidCount = _aptFees.filter(f => f.status !== "paid").length;
   // An old debt must stay payable from here, so it is listed whatever its age.
-  const shownFees = _aptFees.filter((f, i) => i < APT_FEES_SHOWN || f.owed > 0.005);
+  const shownFees = _aptFees.filter((f, i) => f.status !== "paid" ||
+    (!_aptUnpaidOnly && (_aptAllMonths || i < APT_FEES_SHOWN)));
   const owner = d.owner;
   const archived = !!apt.archived_at;
 
@@ -217,51 +226,107 @@ async function loadAptDetail(id) {
         </table>
       </div>
 
-      <!-- Fees & payments section -->
-      <div class="flex-between" style="margin:20px 0 8px">
-        <div class="bold">Такси и плащания</div>
-        <button class="btn btn-secondary btn-sm" onclick="aptStatementPdf(${apt.id})"
-                title="Извлечение за всички месеци — може да се даде на собственика като известие">📄 Извлечение (PDF)</button>
-      </div>
-      <div class="text-muted text-sm" style="margin-bottom:8px">
-        Начислено общо: <strong>${fmt(st.total_billed)}</strong>
-        · Платено: <strong style="color:var(--green)">${fmt(st.total_paid)}</strong>
-        · Дължимо: <strong style="color:${st.total_owed > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(st.total_owed)}</strong>
-        ${st.credit_balance > 0 ? `· Неизползван аванс: <strong style="color:var(--green)">${fmt(st.credit_balance)}</strong>` : ''}
+      <!-- Fees & payments section: same rows and dialogs as Финанси → Такси -->
+      <div class="flex-between" style="margin:20px 0 8px;gap:12px;flex-wrap:wrap">
+        <div class="bold">Такси и плащания${unpaidCount ? ` <span class="badge badge-amber" style="margin-left:4px" title="Неплатени">${unpaidCount}</span>` : ''}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label class="checkbox-row text-sm" style="margin:0">
+            <input type="checkbox" ${_aptUnpaidOnly ? 'checked' : ''} onchange="_aptUnpaidOnly=this.checked;loadAptDetail(${apt.id})">
+            <span>Само неплатени</span>
+          </label>
+          <a class="btn btn-secondary btn-sm" href="/api/export/apartment-fees/${apt.id}.csv" title="Таксите на апартамента за всички месеци като файл за Excel">⬇ Excel</a>
+          <button class="btn btn-secondary btn-sm" onclick="aptStatementPdf(${apt.id})"
+                  title="Извлечение за всички месеци — може да се даде на собственика като известие">📄 Извлечение (PDF)</button>
+          <button class="btn btn-secondary btn-sm" onclick="recordAdvancePayment(${apt.id},_aptDetail.apartment.number,'apt')"
+                  title="Авансово плащане за апартамента">💳 Аванс</button>
+          ${archived ? '' : `<button class="btn btn-primary btn-sm" onclick="generateAptFee()"
+                  title="Такса за избран месец само за този апартамент">⟳ Генерирай такса</button>`}
+        </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th><th></th></tr></thead>
+          <thead><tr><th>Месец</th><th>Живущи</th><th>Куче</th><th>Асансьор</th><th>Изчислена</th><th>Корекция</th><th>Крайна</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th><th></th></tr></thead>
           <tbody>
-            ${shownFees.length ? shownFees.map(f => `
-              <tr>
-                <td>${esc(periodLabel(f.period))}</td>
-                <td>${fmt(f.final_amount)}</td>
-                <td>${f.paid_amount > 0 ? fmt(f.paid_amount) : '<span class="muted">—</span>'}</td>
-                <td>${f.owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(f.owed)}</span>` : '<span class="muted">—</span>'}</td>
-                <td>${feeStatusBadge(f.status)}</td>
-                <td class="muted">${esc(f.paid_date)}</td>
-                <td style="white-space:nowrap">
-                  ${f.owed > 0.005 ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payAptFee(${f.id},${apt.id})">✓ Плати</button>` : ''}
-                  ${f.paid_amount > 0 ? `<button class="btn btn-secondary btn-sm btn-icon" title="Квитанция (PDF)" aria-label="Квитанция" onclick="feeReceipt(${f.id})">🧾</button>` : ''}
-                </td>
-              </tr>`).join("") :
-              `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text4)">Още няма начислени такси</td></tr>`}
+            ${shownFees.length ? shownFees.map(f => _feeRow(f, "apt")).join("") :
+              _emptyRow(12, _aptFees.length ? "Всички такси на апартамента са платени ✓" : "Още няма начислени такси")}
           </tbody>
         </table>
       </div>
-      ${st.fees.length > shownFees.length ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните ${APT_FEES_SHOWN} месеца и по-старите неплатени — пълната история е в извлечението.</div>` : ''}
+      <div class="totals-bar">
+        <span>Платено: <strong style="color:var(--green)">${fmt(st.total_paid)}</strong></span>
+        <span>Дължимо: <strong style="color:${st.total_owed > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(st.total_owed)}</strong></span>
+        <span>Начислено общо: <strong>${fmt(st.total_billed)}</strong></span>
+        ${st.credit_balance > 0 ? `<span>Неизползван аванс: <strong style="color:var(--green)">${fmt(st.credit_balance)}</strong></span>` : ''}
+      </div>
+      ${!_aptUnpaidOnly && _aptFees.length > shownFees.length ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните ${APT_FEES_SHOWN} месеца и по-старите неплатени.
+        <button class="btn btn-secondary btn-sm" onclick="_aptAllMonths=true;loadAptDetail(${apt.id})">Покажи всички</button></div>` : ''}
+
+      ${_aptAdvances.length ? `
+      <div class="bold" style="margin:20px 0 8px">Авансови плащания</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Дата</th><th>Сума</th><th>Остатък</th><th>Плащане</th><th>Бележка</th><th></th></tr></thead>
+          <tbody>${_aptAdvances.map(a => _advanceRow(a, "apt")).join("")}</tbody>
+        </table>
+      </div>` : ''}
     </div>`;
 }
 
-// Same dialog and same server call as "✓ Плати" on the Finance page.
-function payAptFee(feeId, aptId) {
+// After any change to the fees or advances made from the apartment detail.
+function reloadAptFees() {
+  markPageStale("finance");
+  if (_selectedAptId) loadAptDetail(_selectedAptId);
+}
+
+// "Генерирай таксите" for this apartment only — e.g. it was added after the
+// month was generated, or its residents changed.
+function generateAptFee() {
+  const apt = _aptDetail.apartment;
+  const periods = buildPeriods(60, FIN_MONTHS_AHEAD);
+  const current = periods[FIN_MONTHS_AHEAD];
+  openModal(`Генериране на такса — Ап. ${apt.number}`, `
+    <div class="form-grid">
+      <div class="form-group"><label for="gPeriod">Месец</label>
+        <select id="gPeriod">${periods.map(p =>
+          `<option value="${p}" ${p === current ? "selected" : ""}>${periodLabel(p)}${p === current ? " (текущ)" : ""}</option>`).join("")}</select>
+      </div>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:var(--text3);line-height:1.5">
+      Изчислява се по тарифата за месеца и сегашните живущи и кучета. Таксите на
+      другите апартаменти не се променят. Наличен аванс се прилага веднага.
+    </div>`, async () => {
+    const period = formVal("gPeriod");
+    const old = _aptFees.find(f => f.period === period);
+    if (old && old.status !== "pending") {
+      toast(`По таксата за ${periodLabel(period)} има плащане — не се прегенерира`, "error");
+      return;
+    }
+    closeModal();
+    if (old && !await confirmDialog(
+        `Таксата за ${periodLabel(period)} вече е генерирана.\n` +
+        "Да се преизчисли ли с актуалните данни (живущи, кучета, тарифа)?\n" +
+        "Ръчната корекция се запазва.",
+        { title: "Прегенериране", okLabel: "Прегенерирай", danger: false })) return;
+    const r = await api.post(`/api/finance/fees/generate/${period}`,
+                             { apt_id: apt.id, regenerate: !!old });
+    reloadAptFees();
+    if (r.generated) toast(`Генерирана такса за ${periodLabel(period)}`, "success");
+    else toast("Няма тарифа за този месец — задайте я от Финанси → ⚙ Такси", "error");
+  });
+}
+
+async function deleteAptFee(feeId) {
   const fee = _aptFees.find(f => f.id === feeId);
   if (!fee) return;
-  openPayDialog(fee, () => {
-    markPageStale("finance");
-    loadAptDetail(aptId);
-  });
+  if (!await confirmDialog(
+      `Изтриване на таксата за ${periodLabel(fee.period)} — ${fmt(fee.final_amount)}?\n\n` +
+      (fee.adjustment || fee.adjustment_note ? "Ръчната корекция по нея ще се загуби.\n\n" : "") +
+      "Таксите на другите апартаменти не се променят. Таксата може да се генерира отново.",
+      { title: "Изтриване на такса", okLabel: "Изтрий таксата" })) return;
+  const r = await api.del(`/api/finance/fees/${fee.period}?apt_id=${fee.apt_id}`);
+  reloadAptFees();
+  if (r.deleted) toast("Таксата е изтрита", "success");
+  else toast("По таксата вече има плащане — не е изтрита", "error");
 }
 
 async function aptStatementPdf(id) {

@@ -105,6 +105,23 @@ def test_regenerate_keeps_manual_adjustments(building):
            (-5.0, "отстъпка", 15.0)
 
 
+def test_regenerate_keeps_debts_it_cannot_rebuild(building):
+    """Archived apartments get no new fees and a month may have no tariff — in
+    both cases the old unpaid row has to survive a regeneration."""
+    a1, a2 = building
+    core.generate_monthly_fees("2026-02")
+    core.delete_apartment(a1)                     # has history → archived
+    assert core.generate_monthly_fees("2026-02", regenerate=True) == 1
+    assert fee_of(a1, "2026-02")["final_amount"] == 23.0
+
+    conn = core.database.get_connection()
+    conn.execute("DELETE FROM fee_settings")
+    conn.commit()
+    conn.close()
+    assert core.generate_monthly_fees("2026-02", regenerate=True) == 0
+    assert fee_of(a2, "2026-02")["final_amount"] == 15.0
+
+
 def test_delete_unpaid_fees_undoes_a_generation_but_keeps_paid_money(building):
     a1, a2 = building
     core.generate_monthly_fees("2026-03")

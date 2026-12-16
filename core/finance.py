@@ -123,8 +123,11 @@ def save_fee_settings(valid_from, fixed_fee, per_resident_fee, dog_fee, elevator
 
 
 # ── Monthly fees ──────────────────────────────────────────────
-def generate_monthly_fees(period, regenerate=False):
-    """Generate monthly fees for all apartments for a given period (YYYY-MM).
+def generate_monthly_fees(period, regenerate=False, apt_id=None):
+    """Generate monthly fees for a given period (YYYY-MM).
+
+    For all apartments, or only for `apt_id` when it is given — the fees of
+    the other apartments are then left alone.
 
     Steps
     ─────
@@ -144,21 +147,8 @@ def generate_monthly_fees(period, regenerate=False):
     """
     conn = get_connection()
 
-    # Manual corrections on the rows about to be rebuilt are carried over —
-    # a discount agreed for the month must not vanish because the resident
-    # count was refreshed.
-    kept_adjustments = {}
-    if regenerate:
-        for r in conn.execute(
-                "SELECT apt_id, adjustment, adjustment_note FROM monthly_fees "
-                "WHERE period=? AND status='pending'", (period,)):
-            if r["adjustment"] or r["adjustment_note"]:
-                kept_adjustments[r["apt_id"]] = (r["adjustment"] or 0.0,
-                                                 r["adjustment_note"])
-        conn.execute("DELETE FROM monthly_fees WHERE period=? AND status='pending'", (period,))
-        conn.commit()
-
-    # Step 1 – find the applicable fee settings for this period
+    # Step 1 – find the applicable fee settings for this period. Done before
+    # anything is deleted: without a tariff the old rows could not be rebuilt.
     fs = conn.execute(
         "SELECT * FROM fee_settings WHERE valid_from <= ? ORDER BY valid_from DESC LIMIT 1",
         (period,)
@@ -167,15 +157,32 @@ def generate_monthly_fees(period, regenerate=False):
         conn.close()
         return 0  # no fee settings configured yet — nothing to generate
 
+    # Manual corrections on the rows about to be rebuilt are carried over —
+    # a discount agreed for the month must not vanish because the resident
+    # count was refreshed.
+    # Archived apartments get no new fees, so their old debts must stay put.
+    kept_adjustments = {}
+    if regenerate:
+        rebuilt = ("FROM monthly_fees WHERE period=? AND status='pending' "
+                   "AND (? IS NULL OR apt_id=?) "
+                   "AND apt_id IN (SELECT id FROM apartments WHERE archived_at IS NULL)")
+        for r in conn.execute("SELECT apt_id, adjustment, adjustment_note " + rebuilt,
+                              (period, apt_id, apt_id)):
+            if r["adjustment"] or r["adjustment_note"]:
+                kept_adjustments[r["apt_id"]] = (r["adjustment"] or 0.0,
+                                                 r["adjustment_note"])
+        conn.execute("DELETE " + rebuilt, (period, apt_id, apt_id))
+        conn.commit()
+
     # Step 2 – load each apartment with its active-resident count and dog count
     apartments = conn.execute("""
         SELECT a.id, a.has_dog, a.uses_elevator,
                COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS res_count
         FROM apartments a
         LEFT JOIN residents r ON r.apt_id = a.id
-        WHERE a.archived_at IS NULL
+        WHERE a.archived_at IS NULL AND (? IS NULL OR a.id=?)
         GROUP BY a.id
-    """).fetchall()
+    """, (apt_id, apt_id)).fetchall()
 
     created = 0
     for apt in apartments:
@@ -219,15 +226,17 @@ def generate_monthly_fees(period, regenerate=False):
 
     conn.execute(
         "INSERT INTO audit_log (table_name, record_id, action, new_value, changed_by) VALUES (?,?,?,?,?)",
-        ("monthly_fees", None, "GENERATE", f"period={period},count={created}", "admin")
+        ("monthly_fees", None, "GENERATE", f"period={period},count={created}"
+         + (f",apt_id={apt_id}" if apt_id is not None else ""), "admin")
     )
     conn.commit()
     conn.close()
     return created
 
 
-def delete_unpaid_fees(period):
-    """Undo a fee generation: delete the period's fees that nothing was paid on.
+def delete_unpaid_fees(period, apt_id=None):
+    """Undo a fee generation: delete the period's fees that nothing was paid on
+    (only the one of `apt_id` when it is given).
 
     Only rows with no money behind them go — status 'pending', nothing paid,
     no advance credit applied. A fee that carries a payment or applied credit
@@ -240,7 +249,8 @@ def delete_unpaid_fees(period):
     conn = get_connection()
     rows = conn.execute(
         "SELECT id, final_amount, paid_amount, credit_applied, status "
-        "FROM monthly_fees WHERE period=?", (period,)).fetchall()
+        "FROM monthly_fees WHERE period=? AND (? IS NULL OR apt_id=?)",
+        (period, apt_id, apt_id)).fetchall()
     doomed = [r for r in rows
               if r["status"] == "pending"
               and (r["paid_amount"] or 0.0) <= EPSILON
@@ -250,7 +260,8 @@ def delete_unpaid_fees(period):
     kept = len(rows) - len(doomed)
     if doomed:
         audit("monthly_fees", None, "DELETE",
-              old_value=f"period={period},count={len(doomed)},amount={amount}",
+              old_value=f"period={period},count={len(doomed)},amount={amount}"
+                        + (f",apt_id={apt_id}" if apt_id is not None else ""),
               new_value=f"изтрити неплатени такси за периода; запазени с плащане: {kept}",
               conn=conn)
     conn.commit()

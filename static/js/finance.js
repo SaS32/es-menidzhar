@@ -107,12 +107,28 @@ function _txnRows(rows, color) {
     </tr>`).join("");
 }
 
-function _feeRow(f) {
+// Fee rows and their dialogs are shown in two places: Финанси (one month, all
+// apartments) and the open apartment (one apartment, all months). `scope` is
+// "apt" for the second — it says where the rows are and what to reload.
+function _feeScope(scope) {
+  return scope === "apt"
+    ? { fees: _aptFees, advances: _aptAdvances, reload: reloadAptFees }
+    : { fees: _fees, advances: _advances, reload: loadFinancePage };
+}
+
+// A fee with no money on it — the only kind that may be deleted.
+function _feeUntouched(f) {
+  return f.status === "pending" && !(f.paid_amount > 0) && !(f.credit_applied > 0);
+}
+
+function _feeRow(f, scope = "month") {
   const owed = Math.max(0, f.final_amount - f.paid_amount);
   const unpaid = f.status !== "paid";
+  const inApt = scope === "apt";
+  const arg = `${f.id},'${scope}'`;
   return `
     <tr class="row-${f.status}">
-      <td class="bold">№ ${esc(f.apt_number)}</td>
+      <td class="bold">${inApt ? esc(periodLabel(f.period)) : `№ ${esc(f.apt_number)}`}</td>
       <td>${f.residents_count}</td>
       <td>${f.has_dog ? `${f.has_dog > 1 ? f.has_dog + ' × ' : ''}🐕` : '<span class="muted">—</span>'}</td>
       <td>${(f.uses_elevator === 0) ? '<span class="muted">освободен</span>' : '🛗'}</td>
@@ -121,14 +137,34 @@ function _feeRow(f) {
       <td class="bold">${fmt(f.final_amount)}</td>
       <td>${f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : '<span class="muted">—</span>'}</td>
       <td>${owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : '<span class="muted">—</span>'}</td>
-      <td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : '<span class="muted">—</span>'}</td>
+      ${inApt ? '' : `<td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : '<span class="muted">—</span>'}</td>`}
       <td>${feeStatusBadge(f.status)}</td>
+      ${inApt ? `<td class="muted">${esc(f.paid_date)}</td>` : ''}
       <td style="white-space:nowrap">
-        ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${f.id})">✓ Плати</button>` : ''}
-        ${f.credit_balance > 0 && unpaid ? `<button class="btn btn-secondary btn-sm" title="Приложи наличния аванс към таксата" onclick="applyCredit(${f.id})">↳ аванс</button>` : ''}
+        ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${arg})">✓ Плати</button>` : ''}
+        ${f.credit_balance > 0 && unpaid ? `<button class="btn btn-secondary btn-sm" title="Приложи наличния аванс към таксата" onclick="applyCredit(${arg})">↳ аванс</button>` : ''}
         ${f.paid_amount > 0 ? `<button class="btn btn-secondary btn-sm btn-icon" title="Квитанция (PDF)" aria-label="Квитанция" onclick="feeReceipt(${f.id})">🧾</button>` : ''}
-        <button class="btn btn-secondary btn-sm btn-icon" title="Корекция и статус" aria-label="Корекция и статус" onclick="editFee(${f.id})">✎</button>
-        <button class="btn btn-secondary btn-sm btn-icon" title="Авансово плащане за апартамента" aria-label="Авансово плащане" onclick="recordAdvancePayment(${f.id})">💳</button>
+        <button class="btn btn-secondary btn-sm btn-icon" title="Корекция и статус" aria-label="Корекция и статус" onclick="editFee(${arg})">✎</button>
+        ${inApt
+          ? (_feeUntouched(f) ? `<button class="btn btn-danger btn-sm btn-icon" title="Изтрий таксата" aria-label="Изтрий таксата" onclick="deleteAptFee(${f.id})">✕</button>` : '')
+          : `<button class="btn btn-secondary btn-sm btn-icon" title="Авансово плащане за апартамента" aria-label="Авансово плащане" onclick="recordFeeAdvance(${f.id})">💳</button>`}
+      </td>
+    </tr>`;
+}
+
+function _advanceRow(a, scope = "month") {
+  const arg = `${a.id},'${scope}'`;
+  return `
+    <tr>
+      ${scope === "apt" ? '' : `<td class="bold">№ ${esc(a.apt_number)}</td>`}
+      <td class="muted">${esc(a.date)}</td>
+      <td style="color:var(--green);font-weight:600">${fmt(a.amount)}</td>
+      <td style="font-weight:600;color:${a.remaining > 0 ? 'var(--green)' : 'var(--text3)'}">${fmt(a.remaining)}</td>
+      <td>${_pmLabel(a.payment_method)}</td>
+      <td class="muted">${esc(a.note)}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editAdvancePayment(${arg})">✎</button>
+        <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delAdvancePayment(${arg})">✕</button>
       </td>
     </tr>`;
 }
@@ -219,7 +255,7 @@ async function loadFinancePage() {
           <table>
             <thead><tr><th>Апарт.</th><th>Живущи</th><th>Куче</th><th>Асансьор</th><th>Изчислена</th><th>Корекция</th><th>Крайна</th><th>Платено</th><th>Дължимо</th><th>Аванс</th><th>Статус</th><th></th></tr></thead>
             <tbody>
-              ${shownFees.length ? shownFees.map(_feeRow).join("") :
+              ${shownFees.length ? shownFees.map(f => _feeRow(f)).join("") :
                 _emptyRow(12, fees.length
                   ? "Всички такси за периода са платени ✓"
                   : 'Няма такси за периода. Натиснете „Генерирай таксите“.')}
@@ -269,19 +305,7 @@ async function loadFinancePage() {
           <table>
             <thead><tr><th>Апарт.</th><th>Дата</th><th>Сума</th><th>Остатък</th><th>Плащане</th><th>Бележка</th><th></th></tr></thead>
             <tbody>
-              ${advances.length ? advances.map(a => `
-                <tr>
-                  <td class="bold">№ ${esc(a.apt_number)}</td>
-                  <td class="muted">${esc(a.date)}</td>
-                  <td style="color:var(--green);font-weight:600">${fmt(a.amount)}</td>
-                  <td style="font-weight:600;color:${a.remaining > 0 ? 'var(--green)' : 'var(--text3)'}">${fmt(a.remaining)}</td>
-                  <td>${_pmLabel(a.payment_method)}</td>
-                  <td class="muted">${esc(a.note)}</td>
-                  <td style="white-space:nowrap">
-                    <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editAdvancePayment(${a.id})">✎</button>
-                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delAdvancePayment(${a.id})">✕</button>
-                  </td>
-                </tr>`).join("") : _emptyRow(7, "Няма авансови плащания")}
+              ${advances.length ? advances.map(a => _advanceRow(a)).join("") : _emptyRow(7, "Няма авансови плащания")}
             </tbody>
           </table>
         </div>
@@ -461,8 +485,7 @@ function _restoreFinTab() {
 // deleted; the ones that carry a payment or applied advance stay, because
 // removing them would take received money out of the reports and the safe.
 async function deleteUnpaidFees() {
-  const untouched = f => f.status === "pending" && !(f.paid_amount > 0) && !(f.credit_applied > 0);
-  const doomed = _fees.filter(untouched);
+  const doomed = _fees.filter(_feeUntouched);
   const kept = _fees.length - doomed.length;
   const month = periodLabel(_finPeriod);
   if (!doomed.length) {
@@ -505,14 +528,10 @@ async function generateFees() {
 
 // The everyday action: money came in for this fee. Amount, date and method
 // are pre-filled, so the common case is "✓ Плати" → Enter.
-function payFee(feeId) {
-  const fee = _fees.find(f => f.id === feeId);
-  if (fee) openPayDialog(fee, loadFinancePage);
-}
-
-// Shared by the Finance page and the apartment detail. `fee` needs id, period,
-// apt_number, final_amount and paid_amount; `onPaid` reloads the calling screen.
-function openPayDialog(fee, onPaid) {
+function payFee(feeId, scope) {
+  const { fees, reload } = _feeScope(scope);
+  const fee = fees.find(f => f.id === feeId);
+  if (!fee) return;
   const owed = Math.max(0, Math.round((fee.final_amount - fee.paid_amount) * 100) / 100);
   openModal(`Плащане — Ап. ${fee.apt_number}, ${periodLabel(fee.period)}`, `
     <div style="margin-bottom:14px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px">
@@ -538,7 +557,7 @@ function openPayDialog(fee, onPaid) {
       amount, date: formVal("pDate"), payment_method: pm
     });
     _rememberPm(pm);
-    closeModal(); onPaid();
+    closeModal(); reload();
     toast(r.advance > 0
       ? `Платено ${fmt(r.applied)}; ${fmt(r.advance)} остават като аванс`
       : `Платено ${fmt(r.applied)}`, "success");
@@ -549,8 +568,9 @@ async function feeReceipt(feeId) {
   await openGeneratedPdf(`/api/reports/generate-receipt/${feeId}`);
 }
 
-function editFee(feeId) {
-  const fee = _fees.find(f => f.id === feeId);
+function editFee(feeId, scope) {
+  const { fees, reload } = _feeScope(scope);
+  const fee = fees.find(f => f.id === feeId);
   if (!fee) return;
   const credit = fee.credit_applied || 0;
   openModal(`Корекция — Ап. ${fee.apt_number}`, `
@@ -586,7 +606,7 @@ function editFee(feeId) {
       status: formVal("fStatus"), paid_date: formVal("fPaidDate") || null,
       payment_method: formVal("fPm")
     });
-    closeModal(); loadFinancePage(); toast("Записано", "success");
+    closeModal(); reload(); toast("Записано", "success");
   });
 }
 
@@ -714,10 +734,13 @@ function editOpeningBalances() {
 }
 
 // ── Advance payments ──────────────────────────────────────────
-function recordAdvancePayment(feeId) {
+function recordFeeAdvance(feeId) {
   const fee = _fees.find(f => f.id === feeId);
-  if (!fee) return;
-  const apt_id = fee.apt_id, apt_number = fee.apt_number;
+  if (fee) recordAdvancePayment(fee.apt_id, fee.apt_number);
+}
+
+function recordAdvancePayment(apt_id, apt_number, scope) {
+  const { reload } = _feeScope(scope);
   openModal(`Авансово плащане — Ап. ${apt_number}`, `
     <div class="form-grid">
       <div class="form-group"><label for="advAmt">Сума (€)</label><input id="advAmt" inputmode="decimal" placeholder="0,00" data-autofocus></div>
@@ -739,12 +762,13 @@ function recordAdvancePayment(feeId) {
       payment_method: pm
     });
     _rememberPm(pm);
-    closeModal(); loadFinancePage(); toast("Авансовото плащане е записано и приложено", "success");
+    closeModal(); reload(); toast("Авансовото плащане е записано и приложено", "success");
   });
 }
 
-function editAdvancePayment(advId) {
-  const adv = _advances.find(a => a.id === advId);
+function editAdvancePayment(advId, scope) {
+  const { advances, reload } = _feeScope(scope);
+  const adv = advances.find(a => a.id === advId);
   if (!adv) return;
   const used = Math.round((adv.amount - adv.remaining) * 100) / 100;
   openModal(`Редактиране на аванс — Ап. ${adv.apt_number}`, `
@@ -770,12 +794,13 @@ function editAdvancePayment(advId) {
       amount, remaining, date: formVal("eadvDate"), note: formVal("eadvNote"),
       payment_method: formVal("eadvPm")
     });
-    closeModal(); loadFinancePage(); toast("Записано", "success");
+    closeModal(); reload(); toast("Записано", "success");
   });
 }
 
-async function delAdvancePayment(id) {
-  const adv = _advances.find(a => a.id === id);
+async function delAdvancePayment(id, scope) {
+  const { advances, reload } = _feeScope(scope);
+  const adv = advances.find(a => a.id === id);
   const used = adv ? Math.round((adv.amount - adv.remaining) * 100) / 100 : 0;
   const msg = used > 0
     ? `Изтриване на авансовото плащане?\n\nОт него вече са приложени ${fmt(used)} към такси. ` +
@@ -784,20 +809,20 @@ async function delAdvancePayment(id) {
     : "Изтриване на авансовото плащане?";
   if (!await confirmDialog(msg)) return;
   const r = await api.del(`/api/finance/advance-payments/${id}`);
-  loadFinancePage();
+  reload();
   toast(r.reversed_credit > 0
     ? `Изтрито; ${fmt(r.reversed_credit)} са върнати като дължими по таксите`
     : "Изтрито", "success");
 }
 
-async function applyCredit(fee_id) {
+async function applyCredit(fee_id, scope) {
   const result = await api.post(`/api/finance/fees/${fee_id}/apply-credit`, {});
   if (result.applied > 0) {
     toast(`Приложен аванс: ${fmt(result.applied)}`, "success");
   } else {
     toast("Няма наличен аванс за прилагане");
   }
-  loadFinancePage();
+  _feeScope(scope).reload();
 }
 
 // ── Fee settings ──────────────────────────────────────────────
