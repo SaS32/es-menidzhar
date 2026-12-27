@@ -95,40 +95,44 @@ def req_text(d, key, label=None):
 # The page sends numbers as the person typed them ("1 250,00"): they are read
 # here, in one place, and a text that is not clearly a number is refused.
 # money=True for amounts — there "1.250" is refused too, it has two readings.
+# negative=False where a minus can only be a mistake, like a tariff of -3.
 
-def _to_num(value, key, label, money=False):
+def _to_num(value, key, label, money=False, negative=True):
     try:
-        return core.parse_number(value, money=money)
+        n = core.parse_number(value, money=money)
     except ValueError as e:
         raise BadRequest(f"Полето „{_label(key, label)}“ {e}")
+    if n < 0 and not negative:
+        raise BadRequest(f"Полето „{_label(key, label)}“ не може да е отрицателно число")
+    return n
 
 
 def _blank(v):
     return v is None or str(v).strip() == ""
 
 
-def req_num(d, key, label=None, money=False):
+def req_num(d, key, label=None, money=False, negative=True):
     """Required numeric field."""
     v = d.get(key)
     if _blank(v):
         raise BadRequest(f"Полето „{_label(key, label)}“ е задължително")
-    return _to_num(v, key, label, money)
+    return _to_num(v, key, label, money, negative)
 
 
 def req_int(d, key, label=None):
     return int(req_num(d, key, label))
 
 
-def opt_num(d, key, default=None, label=None, money=False):
+def opt_num(d, key, default=None, label=None, money=False, negative=True):
     """Optional numeric field — empty stays `default` instead of crashing."""
     v = d.get(key)
     if _blank(v):
         return default
-    return _to_num(v, key, label, money)
+    return _to_num(v, key, label, money, negative)
 
 
-def opt_int(d, key, default=None, label=None):
-    v = opt_num(d, key, None, label)
+def opt_int(d, key, default=None, label=None, negative=True):
+    v = opt_num(d, key, None, label, negative=negative)
     return default if v is None else int(v)
 
 
@@ -246,8 +250,8 @@ def api_import_apartments():
         clean.append({
             "number":      opt_text(r, "number").strip(),
             "floor":       opt_int(r, "floor", None, f"Етаж ({lbl})"),
-            "area_m2":     opt_num(r, "area_m2", None, f"Кв. м ({lbl})"),
-            "ideal_parts": opt_num(r, "ideal_parts", None, f"Ид. части ({lbl})"),
+            "area_m2":     opt_num(r, "area_m2", None, f"Кв. м ({lbl})", negative=False),
+            "ideal_parts": opt_num(r, "ideal_parts", None, f"Ид. части ({lbl})", negative=False),
             "owner_name":  opt_text(r, "owner_name"),
             "owner_phone": opt_text(r, "owner_phone"),
             "owner_email": opt_text(r, "owner_email"),
@@ -260,8 +264,9 @@ def api_create_apartment():
     d = body()
     apt_id = core.create_apartment(
         req_text(d, "number", "Номер"), opt_int(d, "floor", None, "Етаж"),
-        opt_num(d, "area_m2", None, "Кв. м"), opt_num(d, "ideal_parts", None, "Ид. части"),
-        opt_int(d, "has_dog", 0, "Кучета"), opt_text(d, "notes"),
+        opt_num(d, "area_m2", None, "Кв. м", negative=False),
+        opt_num(d, "ideal_parts", None, "Ид. части", negative=False),
+        opt_int(d, "has_dog", 0, "Кучета", negative=False), opt_text(d, "notes"),
         d.get("uses_elevator", True)
     )
     return jsonify({"id": apt_id})
@@ -271,9 +276,9 @@ def api_update_apartment(apt_id):
     d = body()
     core.update_apartment(apt_id, req_text(d, "number", "Номер"),
                           opt_int(d, "floor", None, "Етаж"),
-                          opt_num(d, "area_m2", None, "Кв. м"),
-                          opt_num(d, "ideal_parts", None, "Ид. части"),
-                          opt_int(d, "has_dog", 0, "Кучета"),
+                          opt_num(d, "area_m2", None, "Кв. м", negative=False),
+                          opt_num(d, "ideal_parts", None, "Ид. части", negative=False),
+                          opt_int(d, "has_dog", 0, "Кучета", negative=False),
                           opt_text(d, "notes"),
                           d.get("uses_elevator", True))
     return jsonify({"ok": True})
@@ -418,10 +423,10 @@ def api_save_fee_settings():
         return jsonify({"ok": False,
                         "error": "valid_from трябва да е във формат ГГГГ-ММ"}), 400
     core.save_fee_settings(d["valid_from"],
-                           req_num(d, "fixed_fee", "Фиксирана такса", money=True),
-                           req_num(d, "per_resident_fee", "Такса на живущ", money=True),
-                           req_num(d, "dog_fee", "Добавка куче", money=True),
-                           opt_num(d, "elevator_fee", 0, "Такса асансьор", money=True))
+                           req_num(d, "fixed_fee", "Фиксирана такса", money=True, negative=False),
+                           req_num(d, "per_resident_fee", "Такса на живущ", money=True, negative=False),
+                           req_num(d, "dog_fee", "Добавка куче", money=True, negative=False),
+                           opt_num(d, "elevator_fee", 0, "Такса асансьор", money=True, negative=False))
     return jsonify({"ok": True})
 
 @app.route("/api/finance/fees/<period>")
