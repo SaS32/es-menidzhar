@@ -3,6 +3,12 @@ let _apartments = [];
 let _selectedAptId = null;
 let _showArchived = false;   // archived apartments are hidden unless asked for
 let _aptDetail = null;       // last loaded detail of the selected apartment
+let _aptFees = [];           // its fee rows — looked up by id from onclick handlers
+let _aptAdvances = [];       // its advance payments — same
+let _aptUnpaidOnly = false;  // "Само неплатени" over the fees
+let _aptAllMonths = false;   // whole history instead of the last months
+
+const APT_FEES_SHOWN = 6;    // months listed in the detail; older ones only if unpaid
 
 async function loadApartments() {
   _apartments = await api.get("/api/apartments" + (_showArchived ? "?archived=1" : ""));
@@ -62,20 +68,20 @@ function renderAptList(rows) {
     return;
   }
   el.innerHTML = filtered.map(r => `
-    <div class="apt-item ${r.id === _selectedAptId ? 'active' : ''}" ${r.archived_at ? 'style="opacity:.6"' : ''}
+    <div class="apt-item ${r.id === _selectedAptId ? 'active' : ''} ${r.archived_at ? 'archived' : ''}"
          role="button" tabindex="0"
          onclick="selectApt(${r.id})"
          onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectApt(${r.id})}">
       <div>
         <div class="apt-num">Ап. № ${esc(r.number)}${r.archived_at
           ? ' <span class="badge badge-gray">архивиран</span>' : ''}${r.verified_at
-          ? ` <span class="apt-verified" title="Проверени данни · ${escAttr(r.verified_at)}">✓</span>` : ""}</div>
+          ? ` <span class="apt-verified" title="Проверени данни · ${escAttr(fmtDate(r.verified_at))}">✓</span>` : ""}</div>
         <div class="apt-name">${esc(r.owner_name)}</div>${r._hint
           ? `<div class="apt-meta">🔍 ${esc(r._hint)}</div>` : ""}
       </div>
-      <div style="text-align:right">
-        <div class="apt-meta">Ет. ${r.floor || '—'}</div>
-        <div class="apt-meta">${r.residents_count || 0} живущи${r.has_dog ? ` · ${r.has_dog > 1 ? r.has_dog + ' × ' : ''}🐕` : ''}</div>
+      <div class="apt-side">
+        ${r.owed > 0 ? `<div class="apt-owed">дължи ${fmt(r.owed)}</div>` : ''}
+        <div class="apt-meta">Ет. ${r.floor || '—'} · ${plural(r.residents_count || 0, "живущ", "живущи")}${r.has_dog ? ` · ${r.has_dog > 1 ? r.has_dog + ' × ' : ''}🐕` : ''}</div>
       </div>
     </div>`).join("");
 }
@@ -90,10 +96,19 @@ function backToAptList() {
   else hideAptDetail();
 }
 
+// Open an apartment from another page.
+async function openApartment(id) {
+  switchPage("apartments");
+  document.getElementById("aptSearch").value = "";     // it could be hiding this one
+  await Promise.all([loadApartments(), selectApt(id)]);
+  document.querySelector("#aptListInner .apt-item.active")?.scrollIntoView({ block: "nearest" });
+}
+
 async function selectApt(id, push = true) {
   if (push) pushScreen({ page: "apartments", apt: id });
+  if (_selectedAptId !== id) _aptAllMonths = false;
   _selectedAptId = id;
-  renderAptList(_apartments);
+  if (_apartments.length) renderAptList(_apartments);
   await loadAptDetail(id);
   // The user may have gone Back while this was loading.
   if (_selectedAptId !== id || (isMobile() && _screen.apt !== id)) return;
@@ -106,8 +121,18 @@ async function loadAptDetail(id) {
     api.get(`/api/apartments/${id}/detail`),
     api.get(`/api/apartments/${id}/statement`),
   ]);
+  // Another apartment was opened meanwhile — do not draw this one over it.
+  if (_selectedAptId !== id) return;
   _aptDetail = d;
   const apt = d.apartment;
+  const unpaidCount = st.fees.filter(f => f.status !== "paid").length;
+  _aptFees = st.fees.map(f => ({ ...f, apt_number: apt.number,
+    apt_payment_method: apt.payment_method, credit_balance: st.credit_balance,
+    apt_owed: st.total_owed, apt_owed_months: unpaidCount }));
+  _aptAdvances = st.advances.map(a => ({ ...a, apt_number: apt.number }));
+  // An old debt must stay payable from here, so it is listed whatever its age.
+  const shownFees = _aptFees.filter((f, i) => f.status !== "paid" ||
+    (!_aptUnpaidOnly && (_aptAllMonths || i < APT_FEES_SHOWN)));
   const owner = d.owner;
   const archived = !!apt.archived_at;
 
@@ -115,27 +140,84 @@ async function loadAptDetail(id) {
     <div class="detail-header">
       <button class="btn btn-secondary btn-sm mobile-back" onclick="backToAptList()">← Всички апартаменти</button>
       <div>
-        <div class="detail-title">Апартамент № ${esc(apt.number)}</div>
-        <div class="text-muted text-sm">Етаж ${apt.floor || '—'} · ${apt.area_m2 || '—'} м² · ${apt.ideal_parts || '—'} ид. ч.${apt.has_dog ? ` · ${apt.has_dog > 1 ? apt.has_dog + ' × ' : ''}🐕` : ''}${apt.uses_elevator === 0 ? ' · <span class="badge badge-gray">без асансьор</span>' : ''}</div>
+        <div class="detail-title">Апартамент № ${esc(apt.number)}
+          ${st.total_owed > 0 ? `<span class="badge badge-red">Дължи ${fmt(st.total_owed)} · ${plural(unpaidCount, "месец", "месеца")}</span>`
+            : _aptFees.length ? '<span class="badge badge-green">Няма задължения</span>' : ''}
+          ${st.credit_balance > 0 ? `<span class="badge badge-blue">Аванс ${fmt(st.credit_balance)}</span>` : ''}</div>
+        ${owner ? `<div class="detail-owner">${esc(owner.full_name)}${owner.phone ? ` · <span class="whole">${phoneHtml(owner.phone)}</span>` : ''}</div>` : ''}
+        <div class="text-muted text-sm">Етаж ${apt.floor || '—'} · ${numText(apt.area_m2) || '—'} м² · ${numText(apt.ideal_parts) || '—'} ид. ч.${apt.has_dog ? ` · ${apt.has_dog > 1 ? apt.has_dog + ' × ' : ''}🐕` : ''}${apt.uses_elevator === 0 ? ' · <span class="badge badge-gray">без асансьор</span>' : ''}</div>
         <div style="margin-top:6px">${archived
-          ? `<span class="badge badge-gray" title="Не участва в новите такси; историята му е запазена">Архивиран на ${escAttr(apt.archived_at)}</span>`
+          ? `<span class="badge badge-gray" title="Не участва в новите такси; историята му е запазена">Архивиран на ${escAttr(fmtDate(apt.archived_at))}</span>`
           : verifiedBadge(apt)}</div>
       </div>
       <div class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">
         ${archived ? `
         <button class="btn btn-primary btn-sm" onclick="restoreApt(${apt.id})">↺ Възстанови</button>` : `
-        <button class="btn ${apt.verified_at ? 'btn-secondary' : 'btn-primary'} btn-sm"
+        <button class="btn btn-secondary btn-sm"
                 onclick="toggleAptVerified(${apt.id}, ${apt.verified_at ? 'false' : 'true'})"
                 title="Сверете данните за апартамента, собственика и живущите">${
           apt.verified_at ? '✕ Отмени проверката' : '✓ Потвърди данните'}</button>
         <button class="btn btn-secondary btn-sm" onclick="editApt(${apt.id})">✎ Редактирай</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteApt(${apt.id})">${d.has_history ? 'Архивирай' : 'Изтрий'}</button>`}
+        <button class="btn btn-quiet-danger btn-sm" onclick="deleteApt(${apt.id})">${d.has_history ? 'Архивирай' : 'Изтрий'}</button>`}
       </div>
     </div>
 
     <div style="padding:0 20px 20px">
+      <!-- Fees & payments section: same buttons and dialogs as Финанси → Такси -->
+      <div class="flex-between mt-4" style="margin-bottom:8px;gap:12px;flex-wrap:wrap">
+        <div class="bold">Такси и плащания${unpaidCount ? ` <span class="badge badge-amber" style="margin-left:4px" title="Неплатени">${unpaidCount}</span>` : ''}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label class="checkbox-row text-sm" style="margin:0">
+            <input type="checkbox" ${_aptUnpaidOnly ? 'checked' : ''} onchange="_aptUnpaidOnly=this.checked;loadAptDetail(${apt.id})">
+            <span>Само неплатени</span>
+          </label>
+          <a class="btn btn-secondary btn-sm" href="/api/export/apartment-fees/${apt.id}.csv" title="Таксите на апартамента за всички месеци като файл за Excel">⬇ Excel</a>
+          <button class="btn btn-secondary btn-sm" onclick="aptStatementPdf(${apt.id})"
+                  title="Извлечение за всички месеци — може да се даде на собственика като известие">📄 Извлечение (PDF)</button>
+          <button class="btn btn-secondary btn-sm" onclick="recordAdvancePayment(${apt.id},_aptDetail.apartment.number,'apt',_aptDetail.apartment.payment_method)"
+                  title="Авансово плащане за апартамента">💳 Аванс</button>
+          ${archived ? '' : `<button class="btn ${_aptFees.length ? 'btn-secondary' : 'btn-primary'} btn-sm" onclick="generateAptFee()"
+                  title="Такса за избран месец само за този апартамент">⟳ Генерирай такса</button>`}
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <label for="aptPm" class="text-sm">Обичаен начин на плащане:</label>
+        <select id="aptPm" class="period-select" title="Новите такси на апартамента се генерират с този начин на плащане"
+                onchange="setAptPaymentMethod(this.value)">
+          ${apt.payment_method ? '' : '<option value="" selected>— не е избран —</option>'}
+          ${_pmOptions(apt.payment_method || "none")}
+          ${apt.payment_method ? '<option value="">— без избор —</option>' : ''}
+        </select>
+      </div>
+      <div class="table-wrap fees">
+        <table>
+          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th></th></tr></thead>
+          <tbody>
+            ${shownFees.length ? shownFees.map(f => _feeRow(f, "apt")).join("") :
+              _emptyRow(6, _aptFees.length ? "Всички такси на апартамента са платени ✓" : "Още няма начислени такси")}
+          </tbody>
+        </table>
+      </div>
+      <div class="totals-bar">
+        <span>Платено: <strong style="color:var(--green)">${fmt(st.total_paid)}</strong></span>
+        <span>Дължимо: <strong style="color:${st.total_owed > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(st.total_owed)}</strong></span>
+        <span>Начислено общо: <strong>${fmt(st.total_billed)}</strong></span>
+        ${st.credit_balance > 0 ? `<span>Неизползван аванс: <strong style="color:var(--green)">${fmt(st.credit_balance)}</strong></span>` : ''}
+      </div>
+      ${!_aptUnpaidOnly && _aptFees.length > shownFees.length ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните ${APT_FEES_SHOWN} месеца и по-старите неплатени.
+        <button class="btn btn-secondary btn-sm" onclick="_aptAllMonths=true;loadAptDetail(${apt.id})">Покажи всички</button></div>` : ''}
+
+      ${_aptAdvances.length ? `
+      <div class="bold" style="margin:20px 0 8px">Авансови плащания</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Дата</th><th>Сума</th><th>Остатък</th><th>Плащане</th><th>Бележка</th><th></th></tr></thead>
+          <tbody>${_aptAdvances.map(a => _advanceRow(a, "apt")).join("")}</tbody>
+        </table>
+      </div>` : ''}
+
       <!-- Owner section -->
-      <div class="flex-between mt-4" style="margin-bottom:8px">
+      <div class="flex-between" style="margin:24px 0 8px">
         <div class="bold">Собственик</div>
         <button class="btn btn-secondary btn-sm" onclick="editOwner(${apt.id})">✎ Редактирай</button>
       </div>
@@ -143,7 +225,7 @@ async function loadAptDetail(id) {
         <div class="info-grid">
           <div class="info-row"><span class="info-label">Три имена</span><span class="info-value">${esc(owner?.full_name)}</span></div>
           <div class="info-row"><span class="info-label">ЕГН</span><span class="info-value">${esc(owner?.egn)}</span></div>
-          <div class="info-row"><span class="info-label">Телефон</span><span class="info-value">${esc(owner?.phone)}</span></div>
+          <div class="info-row"><span class="info-label">Телефон</span><span class="info-value">${phoneHtml(owner?.phone) || "—"}</span></div>
           <div class="info-row"><span class="info-label">Е-поща</span><span class="info-value">${esc(owner?.email)}</span></div>
           <div class="info-row" style="grid-column:1/-1"><span class="info-label">Адрес</span><span class="info-value">${esc(owner?.address)}</span></div>
           ${owner ? `<div class="info-row" style="grid-column:1/-1"><span class="info-label">Живее тук</span><span class="info-value">${
@@ -154,7 +236,7 @@ async function loadAptDetail(id) {
       <!-- Residents section -->
       <div class="flex-between" style="margin-bottom:8px">
         <div class="bold">Живущи</div>
-        <button class="btn btn-primary btn-sm" onclick="addResident(${apt.id})">+ Добави живущ</button>
+        <button class="btn btn-secondary btn-sm" onclick="addResident(${apt.id})">+ Добави живущ</button>
       </div>
       <div class="table-wrap" style="margin-bottom:20px">
         <table>
@@ -164,13 +246,13 @@ async function loadAptDetail(id) {
               <tr>
                 <td class="${r.active ? '' : 'muted'}">${esc(r.full_name)}</td>
                 <td class="mono muted">${esc(r.egn)}</td>
-                <td class="muted">${esc(r.phone)}</td>
+                <td class="muted">${phoneHtml(r.phone) || "—"}</td>
                 <td>${roleLabel(r.role)}</td>
                 <td>${r.active ? '<span class="badge badge-green">Активен</span>' : '<span class="badge badge-gray">Неактивен</span>'}</td>
                 <td>
                   <div class="flex gap-2">
                     <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editResident(${r.id},${apt.id})">✎</button>
-                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteResident(${r.id},${apt.id})">✕</button>
+                    <button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteResident(${r.id},${apt.id})">✕</button>
                   </div>
                 </td>
               </tr>`).join("") :
@@ -192,7 +274,7 @@ async function loadAptDetail(id) {
               <tr>
                 <td class="mono">${esc(c.chip_number)}</td>
                 <td>${esc(c.issued_to)}</td>
-                <td class="muted">${esc(c.issued_date)}</td>
+                <td class="muted">${esc(fmtDate(c.issued_date))}</td>
                 <td>${chipStatusBadge(c.status)}</td>
                 <td>
                   <div class="flex gap-2" style="align-items:center">
@@ -202,7 +284,7 @@ async function loadAptDetail(id) {
                       <option value="blocked" ${c.status==='blocked' ?'selected':''}>Блокиран</option>
                       <option value="lost"    ${c.status==='lost'    ?'selected':''}>Изгубен</option>
                     </select>
-                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteChip(${c.id},${apt.id})">✕</button>
+                    <button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="deleteChip(${c.id},${apt.id})">✕</button>
                   </div>
                 </td>
               </tr>`).join("") :
@@ -210,38 +292,92 @@ async function loadAptDetail(id) {
           </tbody>
         </table>
       </div>
-
-      <!-- Fees & payments section -->
-      <div class="flex-between" style="margin:20px 0 8px">
-        <div class="bold">Такси и плащания</div>
-        <button class="btn btn-secondary btn-sm" onclick="aptStatementPdf(${apt.id})"
-                title="Извлечение за всички месеци — може да се даде на собственика като известие">📄 Извлечение (PDF)</button>
-      </div>
-      <div class="text-muted text-sm" style="margin-bottom:8px">
-        Начислено общо: <strong>${fmt(st.total_billed)}</strong>
-        · Платено: <strong style="color:var(--green)">${fmt(st.total_paid)}</strong>
-        · Дължимо: <strong style="color:${st.total_owed > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(st.total_owed)}</strong>
-        ${st.credit_balance > 0 ? `· Неизползван аванс: <strong style="color:var(--green)">${fmt(st.credit_balance)}</strong>` : ''}
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th></tr></thead>
-          <tbody>
-            ${st.fees.length ? st.fees.slice(0, 24).map(f => `
-              <tr>
-                <td>${esc(periodLabel(f.period))}</td>
-                <td>${fmt(f.final_amount)}</td>
-                <td>${f.paid_amount > 0 ? fmt(f.paid_amount) : '<span class="muted">—</span>'}</td>
-                <td>${f.owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(f.owed)}</span>` : '<span class="muted">—</span>'}</td>
-                <td>${feeStatusBadge(f.status)}</td>
-                <td class="muted">${esc(f.paid_date)}</td>
-              </tr>`).join("") :
-              `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text4)">Още няма начислени такси</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-      ${st.fees.length > 24 ? `<div class="text-muted text-sm" style="margin-top:6px">Показани са последните 24 месеца — пълната история е в извлечението.</div>` : ''}
     </div>`;
+}
+
+// After any change to the fees or advances made from the apartment detail.
+function reloadAptFees() {
+  loadApartments();          // the list shows who owes
+  if (_selectedAptId) loadAptDetail(_selectedAptId);
+}
+
+// How the apartment usually pays. New fees are generated with it; for the
+// unpaid ones already there the user is asked.
+async function setAptPaymentMethod(method) {
+  const apt = _aptDetail.apartment;
+  const others = method ? _aptFees.filter(f => f.status !== "paid" &&
+    !(f.paid_amount - (f.credit_applied || 0) > 0.005) &&
+    (f.payment_method || "bank") !== method).length : 0;
+  let update_unpaid = false;
+  if (others > 0) {
+    const answer = await confirmDialog(
+      `Новите такси на ап. ${apt.number} ще се генерират с начин „${_pmLabel(method)}“.\n\n` +
+      `Да се смени ли и по вече генерираните неплатени такси (${others} бр.)? ` +
+      "Платените не се променят.",
+      { title: "Начин на плащане", okLabel: "Смени и по тях", altLabel: "Само за новите", danger: false });
+    if (!answer) {
+      setVal("aptPm", apt.payment_method);   // nothing was saved — show what is stored
+      return;
+    }
+    update_unpaid = answer === true;
+  }
+  try {
+    await api.put(`/api/apartments/${apt.id}/payment-method`, { payment_method: method, update_unpaid });
+    toast(method ? `Начин на плащане: ${_pmLabel(method)}` : "Начинът на плащане е изчистен", "success");
+  } finally {
+    reloadAptFees();   // on failure too: the list must show what is stored
+  }
+}
+
+// "Генерирай таксите" for this apartment only — e.g. it was added after the
+// month was generated, or its residents changed.
+function generateAptFee() {
+  const apt = _aptDetail.apartment;
+  const periods = buildPeriods(60, FIN_MONTHS_AHEAD);
+  const current = periods[FIN_MONTHS_AHEAD];
+  openModal(`Генериране на такса — Ап. ${apt.number}`, `
+    <div class="form-grid">
+      <div class="form-group"><label for="gPeriod">Месец</label>
+        <select id="gPeriod">${periods.map(p =>
+          `<option value="${p}" ${p === current ? "selected" : ""}>${periodLabel(p)}${p === current ? " (текущ)" : ""}</option>`).join("")}</select>
+      </div>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:var(--text3);line-height:1.5">
+      Изчислява се по тарифата за месеца и сегашните живущи и кучета. Таксите на
+      другите апартаменти не се променят. Наличен аванс се прилага веднага.
+    </div>`, async () => {
+    const period = formVal("gPeriod");
+    const old = _aptFees.find(f => f.period === period);
+    if (old && old.status !== "pending") {
+      toast(`По таксата за ${periodLabel(period)} има плащане — не се прегенерира`, "error");
+      return;
+    }
+    closeModal();
+    if (old && !await confirmDialog(
+        `Таксата за ${periodLabel(period)} вече е генерирана.\n` +
+        "Да се преизчисли ли с актуалните данни (живущи, кучета, тарифа)?\n" +
+        "Ръчната корекция и начинът на плащане се запазват.",
+        { title: "Прегенериране", okLabel: "Прегенерирай", danger: false })) return;
+    const r = await api.post(`/api/finance/fees/generate/${period}`,
+                             { apt_id: apt.id, regenerate: !!old });
+    reloadAptFees();
+    if (r.generated) toast(`Генерирана такса за ${periodLabel(period)}`, "success");
+    else toast("Няма тарифа за този месец — задайте я от Финанси → ⚙ Такси", "error");
+  });
+}
+
+async function deleteAptFee(feeId) {
+  const fee = _aptFees.find(f => f.id === feeId);
+  if (!fee) return;
+  if (!await confirmDialog(
+      `Изтриване на таксата за ${periodLabel(fee.period)} — ${fmt(fee.final_amount)}?\n\n` +
+      (fee.adjustment || fee.adjustment_note ? "Ръчната корекция по нея ще се загуби.\n\n" : "") +
+      "Таксите на другите апартаменти не се променят. Таксата може да се генерира отново.",
+      { title: "Изтриване на такса", okLabel: "Изтрий таксата" })) return;
+  const r = await api.del(`/api/finance/fees/${fee.period}?apt_id=${fee.apt_id}`);
+  reloadAptFees();
+  if (r.deleted) toast("Таксата е изтрита", "success");
+  else toast("По таксата вече има плащане — не е изтрита", "error");
 }
 
 async function aptStatementPdf(id) {
@@ -360,9 +496,9 @@ function showImportApts() {
       Вече съществуващите номера се пропускат — нищо не се презаписва.
     </div>
     <div class="form-group full">
-      <textarea id="impText" rows="9" style="font-family:monospace;font-size:12px" placeholder="1;1;65,5;2,35;Иван Иванов;0888123456;;да"></textarea>
+      <textarea id="impText" aria-label="Редове от Excel" rows="9" style="font-family:monospace;font-size:12px" placeholder="1;1;65,5;2,35;Иван Иванов;0888123456;;да"></textarea>
     </div>
-    <div style="margin-top:8px"><input type="file" id="impFile" accept=".csv,.txt" onchange="_loadImportFile(this)"></div>
+    <div style="margin-top:8px"><input type="file" id="impFile" aria-label="CSV файл" accept=".csv,.txt" onchange="_loadImportFile(this)"></div>
     <div id="impPreview" class="text-muted text-sm" style="margin-top:8px"></div>`, async () => {
     const rows = _parseAptRows(document.getElementById("impText").value);
     if (!rows.length) { toast("Няма разпознати редове", "error"); return; }
@@ -393,22 +529,21 @@ function _loadImportFile(input) {
 
 function aptForm(apt) {
   return `<div class="form-grid">
-    <div class="form-group"><label>Номер *</label><input id="fNum" value="${escAttr(apt?.number)}"></div>
-    <div class="form-group"><label>Етаж</label><input id="fFloor" type="number" value="${apt?.floor||''}"></div>
-    <div class="form-group"><label>Кв. м</label><input id="fArea" inputmode="decimal" value="${apt?.area_m2||''}"></div>
-    <div class="form-group"><label>Ид. части</label><input id="fIdeal" inputmode="decimal" value="${apt?.ideal_parts||''}"></div>
-    <div class="form-group"><label>Кучета (бр.)</label><input id="aDog" type="number" min="0" value="${apt?.has_dog||0}"></div>
+    <div class="form-group"><label for="fNum">Номер *</label><input id="fNum" value="${escAttr(apt?.number)}"></div>
+    <div class="form-group"><label for="fFloor">Етаж</label><input id="fFloor" type="number" value="${apt?.floor||''}"></div>
+    <div class="form-group"><label for="fArea">Кв. м</label><input id="fArea" inputmode="decimal" value="${numText(apt?.area_m2)}"></div>
+    <div class="form-group"><label for="fIdeal">Ид. части</label><input id="fIdeal" inputmode="decimal" value="${numText(apt?.ideal_parts)}"></div>
+    <div class="form-group"><label for="aDog">Кучета (бр.)</label><input id="aDog" type="number" min="0" value="${apt?.has_dog||0}"></div>
     <div class="form-group full">
       <div class="checkbox-row"><input type="checkbox" id="aElev" ${apt==null||apt?.uses_elevator!==0?'checked':''}><label for="aElev">Използва асансьор (начислява се такса асансьор)</label></div>
     </div>
-    <div class="form-group full"><label>Бележки</label><textarea id="fNotes">${escAttr(apt?.notes)}</textarea></div>
+    <div class="form-group full"><label for="fNotes">Бележки</label><textarea id="fNotes">${escAttr(apt?.notes)}</textarea></div>
   </div>`;
 }
 function getAptFormData() {
   if (!formVal("fNum")) throw new Error("Въведете номер на апартамента");
   return { number: formVal("fNum"), floor: parseInt(formVal("fFloor"))||null,
-           area_m2: parseFloat(formVal("fArea").replace(",","."))||null,
-           ideal_parts: parseFloat(formVal("fIdeal").replace(",","."))||null,
+           area_m2: formVal("fArea"), ideal_parts: formVal("fIdeal"),
            has_dog: parseInt(formVal("aDog"))||0,
            uses_elevator: formBool("aElev"),
            notes: formVal("fNotes") };
@@ -523,14 +658,14 @@ async function deleteResident(rid, aptId) {
 // ── Chips ─────────────────────────────────────────────────────
 function addChip(aptId) {
   openModal("Добави чип", `<div class="form-grid">
-    <div class="form-group"><label>Номер на чип *</label><input id="cNum"></div>
-    <div class="form-group"><label>Издаден на</label><input id="cTo"></div>
-    <div class="form-group"><label>Дата</label><input id="cDate" type="date" value="${todayISO()}"></div>
+    <div class="form-group"><label for="cNum">Номер на чип *</label><input id="cNum"></div>
+    <div class="form-group"><label for="cTo">Издаден на</label><input id="cTo"></div>
+    <div class="form-group"><label for="cDate">Дата</label><input id="cDate" type="date" value="${todayISO()}"></div>
     <div class="form-group">
-      <label>Статус</label>
+      <label for="cStatus">Статус</label>
       <select id="cStatus"><option value="active">Активен</option><option value="blocked">Блокиран</option><option value="lost">Изгубен</option></select>
     </div>
-    <div class="form-group full"><label>Бележка</label><input id="cNotes"></div>
+    <div class="form-group full"><label for="cNotes">Бележка</label><input id="cNotes"></div>
   </div>`, async () => {
     try {
       await api.post("/api/chips", { apt_id: aptId, chip_number: formVal("cNum"),

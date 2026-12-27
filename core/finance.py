@@ -1,4 +1,5 @@
 from .database import get_connection, audit, NotFound, get_setting, set_setting
+from .formats import period_bg
 from .accounting import (
     calculate_apartment_fee,
     calculate_final_amount,
@@ -123,8 +124,11 @@ def save_fee_settings(valid_from, fixed_fee, per_resident_fee, dog_fee, elevator
 
 
 # ── Monthly fees ──────────────────────────────────────────────
-def generate_monthly_fees(period, regenerate=False):
-    """Generate monthly fees for all apartments for a given period (YYYY-MM).
+def generate_monthly_fees(period, regenerate=False, apt_id=None):
+    """Generate monthly fees for a given period (YYYY-MM).
+
+    For all apartments, or only for `apt_id` when it is given — the fees of
+    the other apartments are then left alone.
 
     Steps
     ─────
@@ -144,21 +148,8 @@ def generate_monthly_fees(period, regenerate=False):
     """
     conn = get_connection()
 
-    # Manual corrections on the rows about to be rebuilt are carried over —
-    # a discount agreed for the month must not vanish because the resident
-    # count was refreshed.
-    kept_adjustments = {}
-    if regenerate:
-        for r in conn.execute(
-                "SELECT apt_id, adjustment, adjustment_note FROM monthly_fees "
-                "WHERE period=? AND status='pending'", (period,)):
-            if r["adjustment"] or r["adjustment_note"]:
-                kept_adjustments[r["apt_id"]] = (r["adjustment"] or 0.0,
-                                                 r["adjustment_note"])
-        conn.execute("DELETE FROM monthly_fees WHERE period=? AND status='pending'", (period,))
-        conn.commit()
-
-    # Step 1 – find the applicable fee settings for this period
+    # Step 1 – find the applicable fee settings for this period. Done before
+    # anything is deleted: without a tariff the old rows could not be rebuilt.
     fs = conn.execute(
         "SELECT * FROM fee_settings WHERE valid_from <= ? ORDER BY valid_from DESC LIMIT 1",
         (period,)
@@ -167,15 +158,33 @@ def generate_monthly_fees(period, regenerate=False):
         conn.close()
         return 0  # no fee settings configured yet — nothing to generate
 
+    # What was decided by hand on the rows about to be rebuilt is carried over:
+    # the correction — a discount agreed for the month must not vanish because
+    # the resident count was refreshed — and the payment method, which only
+    # set_payment_method(update_unpaid=True) or the user may change.
+    # Archived apartments get no new fees, so their old debts must stay put.
+    kept = {}
+    if regenerate:
+        rebuilt = ("FROM monthly_fees WHERE period=? AND status='pending' "
+                   "AND (? IS NULL OR apt_id=?) "
+                   "AND apt_id IN (SELECT id FROM apartments WHERE archived_at IS NULL)")
+        for r in conn.execute(
+                "SELECT apt_id, adjustment, adjustment_note, payment_method " + rebuilt,
+                (period, apt_id, apt_id)):
+            kept[r["apt_id"]] = (r["adjustment"] or 0.0, r["adjustment_note"] or None,
+                                 r["payment_method"])
+        conn.execute("DELETE " + rebuilt, (period, apt_id, apt_id))
+        conn.commit()
+
     # Step 2 – load each apartment with its active-resident count and dog count
     apartments = conn.execute("""
-        SELECT a.id, a.has_dog, a.uses_elevator,
+        SELECT a.id, a.has_dog, a.uses_elevator, a.payment_method,
                COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS res_count
         FROM apartments a
         LEFT JOIN residents r ON r.apt_id = a.id
-        WHERE a.archived_at IS NULL
+        WHERE a.archived_at IS NULL AND (? IS NULL OR a.id=?)
         GROUP BY a.id
-    """).fetchall()
+    """, (apt_id, apt_id)).fetchall()
 
     created = 0
     for apt in apartments:
@@ -205,29 +214,33 @@ def generate_monthly_fees(period, regenerate=False):
         )
 
         # Step 5 – persist the fee row; final_amount starts equal to calculated_amount
-        adj, adj_note = kept_adjustments.get(apt["id"], (0.0, None))
+        adj, adj_note, pm = kept.get(apt["id"], (0.0, None, None))
         conn.execute("""
             INSERT INTO monthly_fees
               (apt_id, period, residents_count, has_dog, uses_elevator,
                fixed_fee, per_resident_fee, dog_fee, elevator_fee,
-               calculated_amount, adjustment, adjustment_note, final_amount, status)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')
+               calculated_amount, adjustment, adjustment_note, final_amount,
+               payment_method, status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')
         """, (apt["id"], period, res, dogs, elev,
               fs["fixed_fee"], fs["per_resident_fee"], fs["dog_fee"], elev_fee,
-              amount, adj, adj_note, calculate_final_amount(amount, adj)))
+              amount, adj, adj_note, calculate_final_amount(amount, adj),
+              pm or apt["payment_method"] or "bank"))
         created += 1
 
     conn.execute(
         "INSERT INTO audit_log (table_name, record_id, action, new_value, changed_by) VALUES (?,?,?,?,?)",
-        ("monthly_fees", None, "GENERATE", f"period={period},count={created}", "admin")
+        ("monthly_fees", None, "GENERATE", f"period={period},count={created}"
+         + (f",apt_id={apt_id}" if apt_id is not None else ""), "admin")
     )
     conn.commit()
     conn.close()
     return created
 
 
-def delete_unpaid_fees(period):
-    """Undo a fee generation: delete the period's fees that nothing was paid on.
+def delete_unpaid_fees(period, apt_id=None):
+    """Undo a fee generation: delete the period's fees that nothing was paid on
+    (only the one of `apt_id` when it is given).
 
     Only rows with no money behind them go — status 'pending', nothing paid,
     no advance credit applied. A fee that carries a payment or applied credit
@@ -240,7 +253,8 @@ def delete_unpaid_fees(period):
     conn = get_connection()
     rows = conn.execute(
         "SELECT id, final_amount, paid_amount, credit_applied, status "
-        "FROM monthly_fees WHERE period=?", (period,)).fetchall()
+        "FROM monthly_fees WHERE period=? AND (? IS NULL OR apt_id=?)",
+        (period, apt_id, apt_id)).fetchall()
     doomed = [r for r in rows
               if r["status"] == "pending"
               and (r["paid_amount"] or 0.0) <= EPSILON
@@ -250,7 +264,8 @@ def delete_unpaid_fees(period):
     kept = len(rows) - len(doomed)
     if doomed:
         audit("monthly_fees", None, "DELETE",
-              old_value=f"period={period},count={len(doomed)},amount={amount}",
+              old_value=f"period={period},count={len(doomed)},amount={amount}"
+                        + (f",apt_id={apt_id}" if apt_id is not None else ""),
               new_value=f"изтрити неплатени такси за периода; запазени с плащане: {kept}",
               conn=conn)
     conn.commit()
@@ -259,16 +274,30 @@ def delete_unpaid_fees(period):
 
 
 def get_monthly_fees(period):
+    """The fees of a month. Besides the fee itself each row carries the
+    apartment's owner, unused advance, and everything it owes for all months
+    (apt_owed, apt_owed_months)."""
     conn = get_connection()
     rows = conn.execute("""
         SELECT mf.*, a.number AS apt_number,
+               a.payment_method AS apt_payment_method,
+               (SELECT o.full_name FROM owners o
+                WHERE o.apt_id = mf.apt_id LIMIT 1) AS owner_name,
                COALESCE((
                    SELECT SUM(ap.remaining)
                    FROM advance_payments ap
                    WHERE ap.apt_id = mf.apt_id AND ap.remaining > 0
-               ), 0) AS credit_balance
+               ), 0) AS credit_balance,
+               COALESCE(debt.owed, 0)   AS apt_owed,
+               COALESCE(debt.months, 0) AS apt_owed_months
         FROM monthly_fees mf
         JOIN apartments a ON a.id = mf.apt_id
+        LEFT JOIN (
+            SELECT apt_id, COUNT(*) AS months,
+                   ROUND(SUM(final_amount - paid_amount), 2) AS owed
+            FROM monthly_fees WHERE final_amount - paid_amount > 0.005
+            GROUP BY apt_id
+        ) debt ON debt.apt_id = mf.apt_id
         WHERE mf.period = ?
         ORDER BY a.number NOT GLOB '[0-9]*', CAST(a.number AS INTEGER), a.number
     """, (period,)).fetchall()
@@ -357,7 +386,10 @@ def pay_fee(fee_id, amount, date, payment_method="bank"):
     • Anything above what is owed becomes advance credit for the apartment and
       is applied to its other unpaid months.
 
-    Returns {"applied": paid towards this fee, "advance": surplus kept as credit}.
+    Returns what happened to the money:
+        applied      paid towards this fee
+        others       other months it reached: [{"period", "amount", "status"}, …]
+        credit_left  unused advance the apartment has now
     """
     amount = round(float(amount), 2)
     if amount <= 0:
@@ -393,14 +425,16 @@ def pay_fee(fee_id, amount, date, payment_method="bank"):
     else:
         conn.close()
         record_advance_payment(fee["apt_id"], to_fee, date,
-                               f"Доплащане за {fee['period']}", payment_method)
+                               f"Доплащане за {period_bg(fee['period'])}", payment_method)
         apply_credit_to_fee(fee_id)
 
+    others = []
     if excess > EPSILON:
         record_advance_payment(fee["apt_id"], excess, date,
-                               f"Надплатено за {fee['period']}", payment_method)
-        apply_credits_for_apartment(fee["apt_id"])
-    return {"applied": to_fee, "advance": excess}
+                               f"Надплатено за {period_bg(fee['period'])}", payment_method)
+        others = apply_credits_by_month(fee["apt_id"])
+    return {"applied": to_fee, "others": others,
+            "credit_left": round(get_apt_credit_balance(fee["apt_id"]), 2)}
 
 
 # ── Advance payments ──────────────────────────────────────────
@@ -524,19 +558,30 @@ def apply_credit_to_fee(fee_id):
     return result["applied"]
 
 
-def apply_credits_for_apartment(apt_id):
-    """Apply all available credit for an apartment to its pending/partial fees (oldest period first)."""
+def apply_credits_by_month(apt_id):
+    """Apply all available credit for an apartment to its pending/partial fees
+    (oldest period first). Returns what each month got:
+    [{"period", "amount", "status" of the fee now}, …]."""
     conn = get_connection()
     pending = conn.execute("""
-        SELECT id FROM monthly_fees
+        SELECT id, period, ROUND(final_amount - paid_amount, 2) AS owed
+        FROM monthly_fees
         WHERE apt_id=? AND status IN ('pending','partial')
         ORDER BY period ASC
     """, (apt_id,)).fetchall()
     conn.close()
-    total = 0.0
+    reached = []
     for row in pending:
-        total += apply_credit_to_fee(row["id"])
-    return total
+        amount = apply_credit_to_fee(row["id"])
+        if amount > 0:
+            reached.append({"period": row["period"], "amount": amount,
+                            "status": "paid" if row["owed"] - amount <= EPSILON else "partial"})
+    return reached
+
+
+def apply_credits_for_apartment(apt_id):
+    """The same; returns only the total amount applied."""
+    return sum(m["amount"] for m in apply_credits_by_month(apt_id))
 
 
 def update_advance_payment(adv_id, amount, remaining, date, note, payment_method=None):
@@ -662,7 +707,9 @@ def add_transaction(type_, amount, date, category_id, description, period=None, 
     return fid
 
 
-def get_transactions(period=None, type_filter=None):
+def get_transactions(period=None, type_filter=None, date_from=None, date_to=None):
+    """Income/expense rows of a month (`period`) or between two dates,
+    inclusive (YYYY-MM-DD), newest first."""
     conn = get_connection()
     q = """
         SELECT f.*, ec.name AS category_name, ec.group_name,
@@ -676,6 +723,12 @@ def get_transactions(period=None, type_filter=None):
     if period:
         q += " AND f.period=?"
         params.append(period)
+    if date_from:
+        q += " AND f.date>=?"
+        params.append(date_from)
+    if date_to:
+        q += " AND f.date<=?"
+        params.append(date_to)
     if type_filter:
         q += " AND f.type=?"
         params.append(type_filter)
@@ -823,15 +876,19 @@ def get_dashboard_data():
     """, (period,)).fetchone()["t"]
 
     # All-time debtors: apartments owing anything on any period
-    debtors = conn.execute("""
-        SELECT a.number, COUNT(*) AS months,
+    debtors = [dict(r) for r in conn.execute("""
+        SELECT a.id AS apt_id, a.number, a.archived_at, COUNT(*) AS months,
+               (SELECT o.full_name FROM owners o WHERE o.apt_id = a.id LIMIT 1) AS owner_name,
+               (SELECT o.phone     FROM owners o WHERE o.apt_id = a.id LIMIT 1) AS owner_phone,
                ROUND(SUM(mf.final_amount - mf.paid_amount), 2) AS owed,
-               GROUP_CONCAT(mf.period, ', ') AS periods
+               GROUP_CONCAT(mf.period) AS periods
         FROM monthly_fees mf JOIN apartments a ON a.id = mf.apt_id
         WHERE mf.final_amount - mf.paid_amount > 0.005
         GROUP BY mf.apt_id
         ORDER BY owed DESC, a.number NOT GLOB '[0-9]*', CAST(a.number AS INTEGER), a.number
-    """).fetchall()
+    """)]
+    for d in debtors:       # GROUP_CONCAT promises no order
+        d["periods"] = sorted(d["periods"].split(","))
 
     advance_total = conn.execute("""
         SELECT COALESCE(SUM(remaining),0) AS t FROM advance_payments WHERE remaining > 0
@@ -854,7 +911,7 @@ def get_dashboard_data():
         "month_other_income": month_other_income,
         "month_expenses":     month_expenses,
         "total_owed":         total_owed,
-        "debtors":            [dict(d) for d in debtors],
+        "debtors":            debtors,
         "advance_total":      advance_total,
     }
 

@@ -19,7 +19,12 @@ def get_all_apartments(include_archived=False):
         SELECT a.*,
                o.full_name  AS owner_name,
                o.phone      AS owner_phone,
-               COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS residents_count
+               COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS residents_count,
+               COALESCE((
+                   SELECT ROUND(SUM(mf.final_amount - mf.paid_amount), 2)
+                   FROM monthly_fees mf
+                   WHERE mf.apt_id = a.id AND mf.final_amount - mf.paid_amount > 0.005
+               ), 0) AS owed
         FROM apartments a
         LEFT JOIN owners   o ON o.apt_id = a.id
         LEFT JOIN residents r ON r.apt_id = a.id
@@ -130,6 +135,40 @@ def update_apartment(apt_id, number, floor, area_m2, ideal_parts, has_dog, notes
     conn.close()
 
 
+def set_payment_method(apt_id, method, update_unpaid=False):
+    """How the apartment usually pays: 'bank', 'cash' or None (not chosen).
+
+    Fees generated from now on carry it. Fees already generated keep theirs
+    unless `update_unpaid` — and even then only those with no manual payment:
+    on the others the method says where received money went.
+
+    The verification mark stays: this is not a fact about the apartment, its
+    owner or its residents. Returns the number of fees changed.
+    """
+    if method not in (None, "bank", "cash"):
+        raise ValueError("Невалиден начин на плащане")
+    old = get_apartment(apt_id)
+    if old is None:
+        raise NotFound("Апартаментът не е намерен")
+    conn = get_connection()
+    conn.execute("UPDATE apartments SET payment_method=?, updated_at=datetime('now') WHERE id=?",
+                 (method, apt_id))
+    changed = 0
+    if update_unpaid and method:
+        changed = conn.execute("""
+            UPDATE monthly_fees SET payment_method=?
+            WHERE apt_id=? AND status<>'paid'
+              AND COALESCE(paid_amount,0) - COALESCE(credit_applied,0) <= 0.005
+              AND COALESCE(payment_method,'bank')<>?
+        """, (method, apt_id, method)).rowcount
+    audit("apartments", apt_id, "UPDATE",
+          old_value=f"payment_method={old['payment_method']}",
+          new_value=f"payment_method={method},unpaid_fees_changed={changed}", conn=conn)
+    conn.commit()
+    conn.close()
+    return changed
+
+
 def apartment_has_history(apt_id, conn=None):
     """True if money was ever booked against the apartment."""
     own = conn is None
@@ -235,7 +274,8 @@ def get_apartment_statement(apt_id):
         raise NotFound("Апартаментът не е намерен")
     conn = get_connection()
     fees = conn.execute("""
-        SELECT id, period, final_amount, paid_amount, credit_applied, status,
+        SELECT id, apt_id, period, residents_count, has_dog, uses_elevator,
+               calculated_amount, final_amount, paid_amount, credit_applied, status,
                paid_date, payment_method, adjustment, adjustment_note,
                ROUND(final_amount - paid_amount, 2) AS owed
         FROM monthly_fees WHERE apt_id=? ORDER BY period DESC

@@ -25,7 +25,7 @@ function labelTables() {
 }
 
 // ── Toast ─────────────────────────────────────────────────────
-// Errors stay longer; any toast can be dismissed by clicking it.
+// Errors and long messages stay longer; clicking a toast removes it.
 function toast(msg, type = "") {
   const el = document.createElement("div");
   el.className = "toast" + (type ? " " + type : "");
@@ -33,7 +33,7 @@ function toast(msg, type = "") {
   el.style.cursor = "pointer";
   el.onclick = () => el.remove();
   document.getElementById("toastContainer").appendChild(el);
-  setTimeout(() => el.remove(), type === "error" ? 6000 : 3000);
+  setTimeout(() => el.remove(), Math.max(type === "error" ? 6000 : 3000, String(msg).length * 70));
 }
 
 // ── Modal ─────────────────────────────────────────────────────
@@ -101,6 +101,8 @@ let _modalDirty = false;
 
 // ── Confirm dialog (replaces native confirm) ──────────────────
 // Usage: if (!await confirmDialog("Изтриване на записа?")) return;
+// opts.altLabel adds a second way to go ahead; choosing it resolves to "alt".
+// "Отказ", Escape and a click outside always resolve to false — do nothing.
 function confirmDialog(message, opts = {}) {
   return new Promise(resolve => {
     const ov = document.createElement("div");
@@ -111,11 +113,12 @@ function confirmDialog(message, opts = {}) {
         <div class="modal-body" style="font-size:13px;line-height:1.5;white-space:pre-line">${escAttr(message)}</div>
         <div class="modal-footer">
           <button class="btn btn-secondary" data-act="no">Отказ</button>
+          ${opts.altLabel ? `<button class="btn btn-secondary" data-act="alt">${escAttr(opts.altLabel)}</button>` : ""}
           <button class="btn ${opts.danger === false ? 'btn-primary' : 'btn-danger'}" data-act="yes">${escAttr(opts.okLabel || "Изтрий")}</button>
         </div>
       </div>`;
     document.body.appendChild(ov);
-    const onKey = e => { if (e.key === "Escape") done(false); };
+    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
     const done = v => {
       document.removeEventListener("keydown", onKey, true);
       ov.remove();
@@ -124,20 +127,27 @@ function confirmDialog(message, opts = {}) {
     document.addEventListener("keydown", onKey, true);
     ov.querySelector('[data-act="no"]').onclick  = () => done(false);
     ov.querySelector('[data-act="yes"]').onclick = () => done(true);
+    const alt = ov.querySelector('[data-act="alt"]');
+    if (alt) alt.onclick = () => done("alt");
     ov.onclick = e => { if (e.target === ov) done(false); };
-    ov.querySelector('[data-act="yes"]').focus();
+    // Enter must not delete anything out of habit: there it lands on "Отказ".
+    ov.querySelector(opts.danger === false ? '[data-act="yes"]' : '[data-act="no"]').focus();
   });
 }
 
-// Called three ways: closeModal() from code (always closes), from the ✕ and
-// "Отказ" buttons (always closes), and from a click on the dark backdrop —
-// which is ignored once something has been typed.
-function closeModal(e) {
-  const overlay = document.getElementById("modalOverlay");
-  if (e && e.target !== overlay) return;        // click inside the dialog
-  if (e && _modalDirty) return;                 // backdrop click, unsaved input
-  overlay.classList.remove("open");
+// Always closes: called after saving, and by the ✕ and "Отказ" buttons.
+function closeModal() {
+  document.getElementById("modalOverlay").classList.remove("open");
   _modalDirty = false;
+}
+
+// Escape or a click on the dark backdrop — easy to do by accident, so what was
+// typed is never thrown away by them.
+function dismissModal() {
+  if (!document.getElementById("modalOverlay").classList.contains("open")) return;
+  if (!_modalDirty) { closeModal(); return; }
+  const text = "Има въведени данни — запазете ги или натиснете „Отказ“";
+  if (![...document.querySelectorAll(".toast")].some(t => t.textContent === text)) toast(text);
 }
 
 // YYYY-MM-DD in LOCAL time. toISOString() is UTC — after midnight in Sofia it
@@ -170,6 +180,7 @@ function buildPeriods(count = 24, ahead = 0) {
   for (let i = -ahead; i < count; i++) {
     let y = now.getFullYear(), m = now.getMonth() + 1 - i;
     while (m <= 0) { m += 12; y--; }
+    while (m > 12) { m -= 12; y++; }
     periods.push(`${y}-${String(m).padStart(2, "0")}`);
   }
   return periods;
@@ -180,6 +191,29 @@ function periodLabel(p) {
                   "Юли","Август","Септември","Октомври","Ноември","Декември"];
   const [y, m] = p.split("-");
   return `${months[parseInt(m)]} ${y}`;
+}
+
+// Sorted months as text: "Декември 2025 – Февруари 2026, Май 2026"
+function periodRanges(periods) {
+  const nr = p => { const [y, m] = p.split("-").map(Number); return y * 12 + m; };
+  const runs = [];
+  for (const p of periods) {
+    const last = runs[runs.length - 1];
+    if (last && nr(p) === nr(last[1]) + 1) last[1] = p;
+    else runs.push([p, p]);
+  }
+  return runs.map(([a, b]) => {
+    if (a === b) return periodLabel(a);
+    const sameYear = a.slice(0, 4) === b.slice(0, 4);
+    return `${sameYear ? periodLabel(a).split(" ")[0] : periodLabel(a)} – ${periodLabel(b)}`;
+  }).join(", ");
+}
+
+// 2026-12-27 → 27.12.2026, with a time → 27.12.2026 10:05. Other text is
+// returned as it is, nothing as "". Everything on screen uses this form.
+function fmtDate(iso) {
+  return String(iso || "").replace(/^(\d{4})-(\d\d)-(\d\d)/, "$3.$2.$1")
+                          .replace(/( \d\d:\d\d):\d\d$/, "$1");
 }
 
 // ── Status badges ─────────────────────────────────────────────
@@ -196,7 +230,7 @@ function feeStatusBadge(status) {
 // The apartment data-verification mark. No stamp = never checked.
 function verifiedBadge(apt) {
   return apt && apt.verified_at
-    ? `<span class="badge badge-green" title="Потвърдено от ${escAttr(apt.verified_by || "—")}">✓ Проверени данни · ${escAttr(apt.verified_at)}</span>`
+    ? `<span class="badge badge-green" title="Потвърдено от ${escAttr(apt.verified_by || "—")}">✓ Проверени данни · ${escAttr(fmtDate(apt.verified_at))}</span>`
     : `<span class="badge badge-gray" title="Данните не са сверявани след последната промяна">Непроверени данни</span>`;
 }
 
@@ -215,8 +249,15 @@ function formVal(id) {
   const el = document.getElementById(id);
   return el ? el.value.trim() : "";
 }
-function formFloat(id) {
-  return parseFloat(formVal(id).replace(",", ".")) || 0;
+// Amounts are sent as typed, with formVal(): the server reads "1 250,00" and
+// refuses what is not clearly a number (core/formats.py). Do not parse them here.
+// The other direction, a stored amount in an input: 12.5 → "12,50".
+function moneyInput(n) {
+  const v = Number(n) || 0;
+  // A tariff may have more than two decimals. They are shown as four: "2,555"
+  // could also mean 2555 and would be refused.
+  const whole = Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+  return v.toFixed(whole ? 2 : 4).replace(".", ",");
 }
 function formBool(id) {
   const el = document.getElementById(id);
@@ -240,6 +281,28 @@ function fmtSign(n) {
   const v = parseFloat(n || 0);
   return (v >= 0 ? "+" : "") + v.toLocaleString("bg-BG",
     { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+}
+
+// An area or a share, with a decimal comma like the amounts: 57.5 → "57,5".
+function numText(n) {
+  return String(n || "").replace(".", ",");
+}
+
+// "1 живущ", "2 живущи"
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+// A phone number: on a phone tapping it calls (the first one, if there are two).
+function phoneHtml(phone) {
+  if (!phone) return "";
+  const digits = s => s.replace(/[^\d+]/g, "");
+  const first = String(phone).split(/[,;]/)[0];
+  // "0888 123 456 / 0899 …" is two numbers, "02/987 65 43" is one.
+  const mobile = digits(first.split("/")[0]);
+  const number = mobile.length >= 7 ? mobile : digits(first);
+  return isMobile() && /^\+?\d{5,13}$/.test(number)
+    ? `<a href="tel:${number}" onclick="event.stopPropagation()">${escAttr(phone)}</a>` : escAttr(phone);
 }
 
 // ── Escape HTML ───────────────────────────────────────────────

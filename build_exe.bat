@@ -46,6 +46,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Left-over work folders can be marked read-only; PyInstaller then fails to
+REM clean them with "Access is denied".
+if exist "build\es_manager" attrib -r "build\*" /s /d
+
 echo Building the executable...
 ".buildvenv\Scripts\python.exe" -m PyInstaller es_manager.spec --noconfirm --clean
 if errorlevel 1 (

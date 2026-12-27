@@ -8,6 +8,9 @@ let _txns = [];      // income + expense rows of the period — looked up by id 
 let _balances = {};  // safe / bank / total + opening balances
 let _finTab = "tab-fees";  // active tab — restored after every reload
 let _feeFilter = "all";    // "all" | "unpaid"
+let _feeSearch = "";       // text in the search box above the fees
+let _finShown = "";        // the month now on screen
+let _txnRange = null;      // Приходи/Разходи: null = the month on screen, else {preset, from, to}
 
 const FIN_MONTHS_AHEAD = 3;   // future months offered in the period selector
 
@@ -30,11 +33,21 @@ function initFinancePage() {
         <button class="btn btn-secondary" onclick="showFeeSettings()">⚙ Такси</button>
       </div>
     </div>
-    <div style="flex:1;overflow-y:auto">
-      <div style="padding:20px 28px" id="finBody">Зареждане…</div>
-    </div>`;
+    <div class="fin-scroll"><div id="finBody">Зареждане…</div></div>`;
 
+  _finShown = "";
   loadFinancePage();
+}
+
+// Open Финанси → Такси on a given month, from another page.
+function openFinanceMonth(period) {
+  _finPeriod = period;
+  _finTab = "tab-fees";
+  _feeFilter = "all";
+  _feeSearch = "";
+  const sel = document.getElementById("finPeriod");
+  if (sel) sel.value = period;
+  switchPage("finance");
 }
 
 function _pmOptions(selected) {
@@ -78,6 +91,82 @@ function _defaultDate() {
   return today.slice(0, 7) === _finPeriod ? today : `${_finPeriod}-01`;
 }
 
+// The method a payment dialog starts on: what the apartment usually pays by,
+// and where that was never chosen — the method used last.
+function _aptPm(aptPm) {
+  return aptPm || _lastPm();
+}
+// A fee nothing was paid on carries the method it was generated with (or given
+// by hand); on a part-paid one the field describes the earlier instalment.
+function _payPm(fee) {
+  const untouched = !(fee.paid_amount - (fee.credit_applied || 0) > 0.005);
+  return _aptPm(fee.apt_payment_method && untouched ? fee.payment_method : fee.apt_payment_method);
+}
+
+// ── Period of the Приходи / Разходи tabs ──────────────────────
+const TXN_PRESETS = {
+  month:  "Избраният месец",
+  last3:  "Последните 3 месеца",
+  last12: "Последните 12 месеца",
+  year:   "Тази година",
+  prev:   "Миналата година",
+  custom: "От дата до дата…",
+};
+
+function _presetRange(preset) {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  const iso = (yy, mm, day) => {           // day 0 = last day of the month before
+    const d = new Date(yy, mm, day);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  if (preset === "last3")  return [iso(y, m - 2, 1),  iso(y, m + 1, 0)];
+  if (preset === "last12") return [iso(y, m - 11, 1), iso(y, m + 1, 0)];
+  if (preset === "year")   return [`${y}-01-01`, `${y}-12-31`];
+  if (preset === "prev")   return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+  // custom: start from what is on screen now
+  return _txnRange ? [_txnRange.from, _txnRange.to] : _periodRange(_finPeriod);
+}
+
+function setTxnPreset(preset) {
+  const [from, to] = _presetRange(preset);
+  _txnRange = preset === "month" ? null : { preset, from, to };
+  loadFinancePage();
+}
+
+// The dates apply on "Покажи", not while they are being typed.
+function applyTxnDates(el) {
+  const bar = el.closest(".txn-range");
+  const from = bar.querySelector(".txn-from").value, to = bar.querySelector(".txn-to").value;
+  if (!from || !to) { toast("Изберете начална и крайна дата", "error"); return; }
+  if (from > to) { toast("Началната дата е след крайната", "error"); return; }
+  _txnRange = { preset: "custom", from, to };
+  loadFinancePage();
+}
+
+// Shown in both tabs; they share one period, so income and expenses compare.
+function _txnRangeBar() {
+  const preset = _txnRange ? _txnRange.preset : "month";
+  return `
+    <div class="txn-range" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <select class="period-select" aria-label="Период" onchange="setTxnPreset(this.value)">
+        ${Object.entries(TXN_PRESETS).map(([k, label]) =>
+          `<option value="${k}" ${k === preset ? "selected" : ""}>${k === "month" ? `${esc(periodLabel(_finPeriod))} (избраният месец)` : label}</option>`).join("")}
+      </select>
+      ${preset === "custom" ? `
+        <input type="date" class="period-select txn-from" aria-label="От дата" value="${escAttr(_txnRange.from)}" onkeydown="if(event.key==='Enter')applyTxnDates(this)">
+        <span class="text-muted">—</span>
+        <input type="date" class="period-select txn-to" aria-label="До дата" value="${escAttr(_txnRange.to)}" onkeydown="if(event.key==='Enter')applyTxnDates(this)">
+        <button class="btn btn-secondary btn-sm" onclick="applyTxnDates(this)">Покажи</button>` : ''}
+      <a class="btn btn-secondary btn-sm" href="${_txnRange
+        ? `/api/export/transactions.csv?date_from=${_txnRange.from}&date_to=${_txnRange.to}`
+        : `/api/export/transactions/${_finPeriod}.csv`}" title="Приходи и разходи за периода като файл за Excel">⬇ Excel</a>
+    </div>`;
+}
+
+function _txnPeriodText() {
+  return _txnRange ? `${fmtDate(_txnRange.from)} – ${fmtDate(_txnRange.to)}` : periodLabel(_finPeriod);
+}
+
 // Move the period select one entry forward/back (+1 = older month, −1 = newer)
 function shiftPeriod(delta) {
   const sel = document.getElementById("finPeriod");
@@ -95,59 +184,191 @@ function _emptyRow(cols, text) {
 function _txnRows(rows, color) {
   return rows.map(t => `
     <tr>
-      <td class="muted">${esc(t.date)}</td>
+      <td class="muted">${esc(fmtDate(t.date))}</td>
       <td>${esc(t.category_name)}</td>
       <td>${esc(t.description)}</td>
       <td>${_pmLabel(t.payment_method)}</td>
       <td style="color:var(--${color});font-weight:600">${fmt(t.amount)}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editTransaction(${t.id})">✎</button>
-        <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delTransaction(${t.id})">✕</button>
+        <button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delTransaction(${t.id})">✕</button>
       </td>
     </tr>`).join("");
 }
 
-function _feeRow(f) {
-  const owed = Math.max(0, f.final_amount - f.paid_amount);
+// Fee rows and their dialogs are shown in two places: Финанси (one month, all
+// apartments) and the open apartment (one apartment, all months). `scope` is
+// "apt" for the second — it says where the rows are and what to reload.
+function _feeScope(scope) {
+  return scope === "apt"
+    ? { fees: _aptFees, advances: _aptAdvances, reload: reloadAptFees }
+    : { fees: _fees, advances: _advances, reload: loadFinancePage };
+}
+
+// A fee with no money on it — the only kind that may be deleted.
+function _feeUntouched(f) {
+  return f.status === "pending" && !(f.paid_amount > 0) && !(f.credit_applied > 0);
+}
+
+// "По банка" / "В брой" under the status. Left out where it would be only the
+// built-in default: nothing paid yet and no method chosen for the apartment.
+function _feePmNote(f) {
+  const paidByHand = f.paid_amount - (f.credit_applied || 0) > 0.005;
+  const known = paidByHand || (f.status !== "paid" && f.apt_payment_method);
+  return known ? `<div class="cell-note">${_pmLabel(f.payment_method)}</div>` : "";
+}
+
+const _DASH = '<span class="muted">—</span>';
+
+function _feeDogs(f) {
+  return f.has_dog ? `${f.has_dog > 1 ? f.has_dog + ' × ' : ''}🐕` : "";
+}
+function _feePaid(f) {
+  return f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : _DASH;
+}
+function _feeOwed(f) {
+  const owed = f.final_amount - f.paid_amount;
+  return owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : _DASH;
+}
+
+// What was billed, and the manual correction in it, explained on hover.
+function _feeBilled(f, word = "корекция") {
+  const why = `Изчислена: ${fmt(f.calculated_amount)}` +
+              (f.adjustment_note ? `. Причина: ${f.adjustment_note}` : "");
+  return `<span class="bold">${fmt(f.final_amount)}</span>` + (f.adjustment
+    ? `<div class="cell-note" title="${escAttr(why)}">${word} ${fmtSign(f.adjustment)}</div>` : "");
+}
+
+// Финанси: one line per apartment, so that as many as possible are in view.
+function _monthFeeCells(f) {
+  const basis = [f.residents_count, _feeDogs(f),
+                 f.uses_elevator === 0 ? '<span class="muted" title="Без такса за асансьор">без 🛗</span>' : ""]
+                .filter(x => x !== "").join(" · ");
+  return `
+      <td class="bold">№ ${esc(f.apt_number)}</td>
+      <td class="cell-name" title="${escAttr(f.owner_name)}">${esc(f.owner_name)}</td>
+      <td>${basis}</td>
+      <td>${_feeBilled(f, "кор.")}</td>
+      <td>${_feePaid(f)}</td>
+      <td>${_feeOwed(f)}</td>
+      <td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : _DASH}</td>`;
+}
+
+// The open apartment: a few months, in less width. The details go on a second
+// line: what the fee was calculated from, the correction, the date paid.
+function _aptFeeCells(f) {
+  const basis = [plural(f.residents_count, "живущ", "живущи"), _feeDogs(f),
+                 f.uses_elevator === 0 ? "без асансьор" : "🛗"].filter(Boolean).join(" · ");
+  return `
+      <td><span class="bold">${esc(periodLabel(f.period))}</span><div class="cell-note">${basis}</div></td>
+      <td>${_feeBilled(f)}</td>
+      <td>${_feePaid(f)}${f.paid_date ? `<div class="cell-note">${esc(fmtDate(f.paid_date))}</div>` : ""}</td>
+      <td>${_feeOwed(f)}</td>`;
+}
+
+function _feeRow(f, scope = "month") {
   const unpaid = f.status !== "paid";
+  const inApt = scope === "apt";
+  const arg = `${f.id},'${scope}'`;
   return `
     <tr class="row-${f.status}">
-      <td class="bold">№ ${esc(f.apt_number)}</td>
-      <td>${f.residents_count}</td>
-      <td>${f.has_dog ? `${f.has_dog > 1 ? f.has_dog + ' × ' : ''}🐕` : '<span class="muted">—</span>'}</td>
-      <td>${(f.uses_elevator === 0) ? '<span class="muted">освободен</span>' : '🛗'}</td>
-      <td>${fmt(f.calculated_amount)}</td>
-      <td>${f.adjustment ? `<span title="${escAttr(f.adjustment_note)}">${fmtSign(f.adjustment)}</span>` : '<span class="muted">—</span>'}</td>
-      <td class="bold">${fmt(f.final_amount)}</td>
-      <td>${f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : '<span class="muted">—</span>'}</td>
-      <td>${owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : '<span class="muted">—</span>'}</td>
-      <td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : '<span class="muted">—</span>'}</td>
-      <td>${feeStatusBadge(f.status)}</td>
+      ${inApt ? _aptFeeCells(f) : _monthFeeCells(f)}
+      <td>${feeStatusBadge(f.status)}${_feePmNote(f)}</td>
       <td style="white-space:nowrap">
-        ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${f.id})">✓ Плати</button>` : ''}
-        ${f.credit_balance > 0 && unpaid ? `<button class="btn btn-secondary btn-sm" title="Приложи наличния аванс към таксата" onclick="applyCredit(${f.id})">↳ аванс</button>` : ''}
+        ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${arg})">✓ Плати</button>` : ''}
+        ${f.credit_balance > 0 && unpaid ? `<button class="btn btn-secondary btn-sm" title="Приложи наличния аванс към таксата" onclick="applyCredit(${arg})">↳ аванс</button>` : ''}
         ${f.paid_amount > 0 ? `<button class="btn btn-secondary btn-sm btn-icon" title="Квитанция (PDF)" aria-label="Квитанция" onclick="feeReceipt(${f.id})">🧾</button>` : ''}
-        <button class="btn btn-secondary btn-sm btn-icon" title="Корекция и статус" aria-label="Корекция и статус" onclick="editFee(${f.id})">✎</button>
-        <button class="btn btn-secondary btn-sm btn-icon" title="Авансово плащане за апартамента" aria-label="Авансово плащане" onclick="recordAdvancePayment(${f.id})">💳</button>
+        <button class="btn btn-secondary btn-sm btn-icon" title="Корекция и статус" aria-label="Корекция и статус" onclick="editFee(${arg})">✎</button>
+        ${inApt
+          ? (_feeUntouched(f) ? `<button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий таксата" aria-label="Изтрий таксата" onclick="deleteAptFee(${f.id})">✕</button>` : '')
+          : `<button class="btn btn-secondary btn-sm btn-icon" title="Авансово плащане за апартамента" aria-label="Авансово плащане" onclick="recordFeeAdvance(${f.id})">💳</button>`}
       </td>
     </tr>`;
 }
 
+function _advanceRow(a, scope = "month") {
+  const arg = `${a.id},'${scope}'`;
+  return `
+    <tr>
+      ${scope === "apt" ? '' : `<td class="bold">№ ${esc(a.apt_number)}</td>`}
+      <td class="muted">${esc(fmtDate(a.date))}</td>
+      <td style="color:var(--green);font-weight:600">${fmt(a.amount)}</td>
+      <td style="font-weight:600;color:${a.remaining > 0 ? 'var(--green)' : 'var(--text3)'}">${fmt(a.remaining)}</td>
+      <td>${_pmLabel(a.payment_method)}</td>
+      <td class="muted">${esc(_advanceNote(a.note))}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editAdvancePayment(${arg})">✎</button>
+        <button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delAdvancePayment(${arg})">✕</button>
+      </td>
+    </tr>`;
+}
+
+// The notes the program writes itself used to name the month as "2026-12".
+function _advanceNote(note) {
+  return (note || "").replace(/^(Доплащане|Надплатено) за (\d{4}-\d\d)$/,
+                              (_, what, p) => `${what} за ${periodLabel(p)}`);
+}
+
+// The fees that match the search box and "Само неплатени". Every word must be
+// found in the number or in the owner's name.
+function _shownFees() {
+  const words = _feeSearch.toLowerCase().split(/\s+/).filter(Boolean);
+  return _fees.filter(f => {
+    if (_feeFilter === "unpaid" && f.status === "paid") return false;
+    const text = `${f.apt_number} ${f.owner_name || ""}`.toLowerCase();
+    return words.every(w => text.includes(w));
+  });
+}
+
+// Only the rows: the search box keeps the cursor while one is typing in it.
+function renderFees() {
+  const shown = _shownFees();
+  const search = _feeSearch.trim();
+  let none = 'Няма такси за периода. Натиснете „Генерирай таксите“.';
+  if (_fees.length) none = search
+    ? `Няма ${_feeFilter === "unpaid" ? "неплатена такса" : "апартамент или собственик"} за „${esc(search)}“`
+    : "Всички такси за периода са платени ✓";
+  document.getElementById("feeRows").innerHTML =
+    shown.length ? shown.map(f => _feeRow(f)).join("") : _emptyRow(9, none);
+  document.getElementById("feeCount").textContent =
+    shown.length < _fees.length ? `Показани ${shown.length} от ${_fees.length}` : "";
+}
+
+function searchFees(text) {
+  _feeSearch = text;
+  renderFees();
+  document.querySelector("#tab-fees .table-wrap").scrollTop = 0;
+}
+
+// Everything on the page that can be scrolled, in a fixed order.
+function _finScrollers() {
+  return [...document.querySelectorAll(
+    "#page-finance .fin-scroll, #finBody .tab-content, #finBody .table-wrap")];
+}
+
+let _finLoad = 0;   // number of the newest loadFinancePage call
+
 async function loadFinancePage() {
+  const load = ++_finLoad;
   const [dFrom, dTo] = _periodRange(_finPeriod);
+  const txnQuery = _txnRange
+    ? `date_from=${_txnRange.from}&date_to=${_txnRange.to}` : `period=${_finPeriod}`;
   const [categories, summary, fees, expenses, income, advances, fs, transfers, cash, balances] =
     await Promise.all([
       api.get("/api/finance/categories"),
       api.get(`/api/finance/summary/${_finPeriod}`),
       api.get(`/api/finance/fees/${_finPeriod}`),
-      api.get(`/api/finance/transactions?period=${_finPeriod}&type=expense`),
-      api.get(`/api/finance/transactions?period=${_finPeriod}&type=income`),
+      api.get(`/api/finance/transactions?${txnQuery}&type=expense`),
+      api.get(`/api/finance/transactions?${txnQuery}&type=income`),
       api.get("/api/finance/advance-payments"),
       api.get(`/api/finance/fee-settings?period=${_finPeriod}`),
       api.get(`/api/finance/transfers?date_from=${dFrom}&date_to=${dTo}`),
       api.get("/api/finance/cash-balance"),
       api.get("/api/finance/balances"),
     ]);
+  // Another month or period was chosen while this one was loading. Its name is
+  // already on screen, so these rows would end up under the wrong label.
+  if (load !== _finLoad) return;
   _categories = categories;
   _fees = fees;
   _advances = advances;
@@ -157,8 +378,13 @@ async function loadFinancePage() {
 
   const bal = summary.balance;
   const unpaidCount = fees.filter(f => f.status !== "paid").length;
-  const shownFees = _feeFilter === "unpaid" ? fees.filter(f => f.status !== "paid") : fees;
   const monthLbl = periodLabel(_finPeriod);
+
+  // The same month again, e.g. after a payment: the reader stays at the same
+  // place in the list. Another month starts from the top.
+  const scrolled = _finShown === _finPeriod
+    ? _finScrollers().map(el => [el.scrollTop, el.scrollLeft]) : [];
+  _finShown = _finPeriod;
 
   document.getElementById("finBody").innerHTML = `
     <!-- KPI -->
@@ -179,10 +405,9 @@ async function loadFinancePage() {
         <div class="kpi-label">В касата (днес)</div>
         <div class="kpi-value ${balances.cash >= 0 ? 'green' : 'red'}">${fmt(balances.cash)}</div>
       </div>
-      <div class="kpi-card" title="Начално салдо + всички движения по банка до днес">
+      <div class="kpi-card" title="Начално салдо + всички движения по банка до днес. Общо в касата и в банката: ${fmt(balances.total)}">
         <div class="kpi-label">В банката (днес)</div>
         <div class="kpi-value ${balances.bank >= 0 ? 'green' : 'red'}">${fmt(balances.bank)}</div>
-        <div class="text-sm text-muted" style="margin-top:4px">общо налични: ${fmt(balances.total)}</div>
       </div>
     </div>
 
@@ -200,67 +425,64 @@ async function loadFinancePage() {
 
       <!-- Fees tab -->
       <div class="tab-content active" id="tab-fees">
-        <div class="flex-between" style="margin-bottom:12px;gap:12px;flex-wrap:wrap">
-          <div class="text-muted text-sm">
-            Тарифа за ${esc(monthLbl)}${fs.valid_from ? ` (в сила от ${esc(fs.valid_from)})` : ''}:
-            фиксирана <strong>${fmt(fs.fixed_fee)}</strong> · на живущ <strong>${fmt(fs.per_resident_fee)}</strong> · куче <strong>${fmt(fs.dog_fee)}</strong> · асансьор <strong>${fmt(fs.elevator_fee||0)}</strong>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <label class="checkbox-row text-sm" style="margin:0">
-              <input type="checkbox" ${_feeFilter === 'unpaid' ? 'checked' : ''} onchange="_feeFilter=this.checked?'unpaid':'all';loadFinancePage()">
-              <span>Само неплатени</span>
-            </label>
+        <div class="fee-tools">
+          <input class="search-input" type="search" id="feeSearch" value="${escAttr(_feeSearch)}"
+                 placeholder="Номер или собственик…" aria-label="Търсене по апартамент или собственик"
+                 oninput="searchFees(this.value)" onfocus="this.select()">
+          <label class="checkbox-row text-sm">
+            <input type="checkbox" ${_feeFilter === 'unpaid' ? 'checked' : ''} onchange="_feeFilter=this.checked?'unpaid':'all';renderFees()">
+            <span>Само неплатени</span>
+          </label>
+          <span class="text-muted text-sm" id="feeCount" role="status"></span>
+          <span class="fee-actions">
             <a class="btn btn-secondary btn-sm" href="/api/export/fees/${_finPeriod}.csv" title="Таблицата като файл за Excel">⬇ Excel</a>
-            ${fees.length ? `<button class="btn btn-secondary btn-sm" style="color:var(--red)" onclick="deleteUnpaidFees()" title="Маха таксите за месеца, по които няма плащане — ако са генерирани по грешка">🗑 Изтрий таксите</button>` : ''}
-            <button class="btn btn-primary btn-sm" onclick="generateFees()">⟳ Генерирай таксите</button>
-          </div>
+            ${fees.length ? `<button class="btn btn-quiet-danger btn-sm" onclick="deleteUnpaidFees()" title="Маха таксите за месеца, по които няма плащане — ако са генерирани по грешка">🗑 Изтрий таксите</button>` : ''}
+            <button class="btn ${fees.length ? 'btn-secondary' : 'btn-primary'} btn-sm" onclick="generateFees()">⟳ Генерирай таксите</button>
+          </span>
         </div>
-        <div class="table-wrap sticky">
+        <div class="table-wrap sticky fees">
           <table>
-            <thead><tr><th>Апарт.</th><th>Живущи</th><th>Куче</th><th>Асансьор</th><th>Изчислена</th><th>Корекция</th><th>Крайна</th><th>Платено</th><th>Дължимо</th><th>Аванс</th><th>Статус</th><th></th></tr></thead>
-            <tbody>
-              ${shownFees.length ? shownFees.map(_feeRow).join("") :
-                _emptyRow(12, fees.length
-                  ? "Всички такси за периода са платени ✓"
-                  : 'Няма такси за периода. Натиснете „Генерирай таксите“.')}
-            </tbody>
+            <thead><tr><th>Апарт.</th><th>Собственик</th><th>Живущи</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Аванс</th><th>Статус</th><th></th></tr></thead>
+            <tbody id="feeRows"></tbody>
           </table>
         </div>
         <div class="totals-bar">
           <span>Постъпило: <strong style="color:var(--green)">${fmt(fees.reduce((s,f)=>s+f.paid_amount,0))}</strong></span>
           <span>Дължимо: <strong style="color:var(--red)">${fmt(fees.reduce((s,f)=>s+Math.max(0,f.final_amount-f.paid_amount),0))}</strong></span>
           <span>Начислено: <strong>${fmt(fees.reduce((s,f)=>s+f.final_amount,0))}</strong></span>
+          <span class="tariff">Тарифа${fs.valid_from ? ` от ${esc(periodLabel(fs.valid_from))}` : ''}:
+            фиксирана <strong>${fmt(fs.fixed_fee)}</strong> · живущ <strong>${fmt(fs.per_resident_fee)}</strong> · куче <strong>${fmt(fs.dog_fee)}</strong> · асансьор <strong>${fmt(fs.elevator_fee||0)}</strong></span>
         </div>
       </div>
 
       <!-- Expenses tab -->
       <div class="tab-content" id="tab-expenses">
-        <div class="flex-between" style="margin-bottom:12px">
-          <a class="btn btn-secondary btn-sm" href="/api/export/transactions/${_finPeriod}.csv" title="Приходи и разходи за месеца като файл за Excel">⬇ Excel</a>
+        <div class="flex-between" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          ${_txnRangeBar()}
           <button class="btn btn-primary btn-sm" onclick="addTransaction('expense')">+ Нов разход</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Дата</th><th>Категория</th><th>Описание</th><th>Плащане</th><th>Сума</th><th></th></tr></thead>
-            <tbody>${expenses.length ? _txnRows(expenses, "red") : _emptyRow(6, "Няма разходи")}</tbody>
+            <tbody>${expenses.length ? _txnRows(expenses, "red") : _emptyRow(6, `Няма разходи за ${esc(_txnPeriodText())}`)}</tbody>
           </table>
         </div>
-        <div class="totals-bar">Общо разходи: <strong style="color:var(--red);margin-left:4px">${fmt(expenses.reduce((s,t)=>s+t.amount,0))}</strong></div>
+        <div class="totals-bar">Общо разходи за ${esc(_txnPeriodText())} (${expenses.length} бр.): <strong style="color:var(--red);margin-left:4px">${fmt(expenses.reduce((s,t)=>s+t.amount,0))}</strong></div>
       </div>
 
       <!-- Income tab -->
       <div class="tab-content" id="tab-income">
-        <div class="flex-between" style="margin-bottom:12px">
-          <a class="btn btn-secondary btn-sm" href="/api/export/transactions/${_finPeriod}.csv" title="Приходи и разходи за месеца като файл за Excel">⬇ Excel</a>
+        <div class="flex-between" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          ${_txnRangeBar()}
           <button class="btn btn-primary btn-sm" onclick="addTransaction('income')">+ Нов приход</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Дата</th><th>Категория</th><th>Описание</th><th>Плащане</th><th>Сума</th><th></th></tr></thead>
-            <tbody>${income.length ? _txnRows(income, "green") : _emptyRow(6, "Няма приходи")}</tbody>
+            <tbody>${income.length ? _txnRows(income, "green") : _emptyRow(6, `Няма приходи за ${esc(_txnPeriodText())}`)}</tbody>
           </table>
         </div>
-        <div class="totals-bar">Общо приходи (ръчни): <strong style="color:var(--green);margin-left:4px">${fmt(income.reduce((s,t)=>s+t.amount,0))}</strong></div>
+        <div class="totals-bar" title="Без таксите и авансите — те са в своите табове">Общо приходи (ръчни) за ${esc(_txnPeriodText())} (${income.length} бр.): <strong style="color:var(--green);margin-left:4px">${fmt(income.reduce((s,t)=>s+t.amount,0))}</strong></div>
       </div>
 
       <!-- Advances tab -->
@@ -269,19 +491,7 @@ async function loadFinancePage() {
           <table>
             <thead><tr><th>Апарт.</th><th>Дата</th><th>Сума</th><th>Остатък</th><th>Плащане</th><th>Бележка</th><th></th></tr></thead>
             <tbody>
-              ${advances.length ? advances.map(a => `
-                <tr>
-                  <td class="bold">№ ${esc(a.apt_number)}</td>
-                  <td class="muted">${esc(a.date)}</td>
-                  <td style="color:var(--green);font-weight:600">${fmt(a.amount)}</td>
-                  <td style="font-weight:600;color:${a.remaining > 0 ? 'var(--green)' : 'var(--text3)'}">${fmt(a.remaining)}</td>
-                  <td>${_pmLabel(a.payment_method)}</td>
-                  <td class="muted">${esc(a.note)}</td>
-                  <td style="white-space:nowrap">
-                    <button class="btn btn-secondary btn-sm btn-icon" title="Редактирай" aria-label="Редактирай" onclick="editAdvancePayment(${a.id})">✎</button>
-                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delAdvancePayment(${a.id})">✕</button>
-                  </td>
-                </tr>`).join("") : _emptyRow(7, "Няма авансови плащания")}
+              ${advances.length ? advances.map(a => _advanceRow(a)).join("") : _emptyRow(7, "Няма авансови плащания")}
             </tbody>
           </table>
         </div>
@@ -314,11 +524,11 @@ async function loadFinancePage() {
             <tbody>
               ${transfers.length ? transfers.map(t => `
                 <tr>
-                  <td class="muted">${esc(t.date)}</td>
+                  <td class="muted">${esc(fmtDate(t.date))}</td>
                   <td>${_trLabel(t.direction)}</td>
                   <td>${esc(t.note)}</td>
                   <td style="font-weight:600;color:${t.direction === 'bank_to_cash' ? 'var(--green)' : 'var(--red)'}">${fmtSign(t.direction === 'bank_to_cash' ? t.amount : -t.amount)}</td>
-                  <td><button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delTransfer(${t.id})">✕</button></td>
+                  <td><button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delTransfer(${t.id})">✕</button></td>
                 </tr>`).join("") : _emptyRow(5, "Няма движения между банка и каса за периода")}
             </tbody>
           </table>
@@ -357,7 +567,7 @@ async function loadFinancePage() {
               <tbody>${summary.unpaid_fees.map(u=>`
                 <tr>
                   <td>№ ${esc(u.number)}</td>
-                  <td class="muted">${esc(u.period)}</td>
+                  <td class="muted">${esc(periodLabel(u.period))}</td>
                   <td style="color:var(--red);font-weight:600">${fmt(u.owed)}</td>
                 </tr>`).join("")}
               </tbody>
@@ -382,7 +592,7 @@ async function loadFinancePage() {
                   <td>${esc(c.name)}</td>
                   <td style="white-space:nowrap">
                     <button class="btn btn-secondary btn-sm btn-icon" title="Преименувай" aria-label="Преименувай" onclick="editCategory(${c.id})">✎</button>
-                    <button class="btn btn-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delCategory(${c.id})">✕</button>
+                    <button class="btn btn-quiet-danger btn-sm btn-icon" title="Изтрий" aria-label="Изтрий" onclick="delCategory(${c.id})">✕</button>
                   </td>
                 </tr>`).join("") : _emptyRow(4, "Няма категории")}
             </tbody>
@@ -391,7 +601,11 @@ async function loadFinancePage() {
       </div>
     </div>`;
 
+  renderFees();
   _restoreFinTab();
+  _finScrollers().forEach((el, i) => {
+    if (scrolled[i]) [el.scrollTop, el.scrollLeft] = scrolled[i];
+  });
 }
 
 // ── Categories ────────────────────────────────────────────────
@@ -461,8 +675,7 @@ function _restoreFinTab() {
 // deleted; the ones that carry a payment or applied advance stay, because
 // removing them would take received money out of the reports and the safe.
 async function deleteUnpaidFees() {
-  const untouched = f => f.status === "pending" && !(f.paid_amount > 0) && !(f.credit_applied > 0);
-  const doomed = _fees.filter(untouched);
+  const doomed = _fees.filter(_feeUntouched);
   const kept = _fees.length - doomed.length;
   const month = periodLabel(_finPeriod);
   if (!doomed.length) {
@@ -491,7 +704,7 @@ async function generateFees() {
           "Да се прегенерират ли НЕПЛАТЕНИТЕ такси с актуалните данни " +
           "(живущи, кучета, настройки)?\n" +
           "Платените и частично платените се запазват. " +
-          "Ръчните корекции на неплатените също се запазват.",
+          "Ръчните корекции и начинът на плащане на неплатените също се запазват.",
           { title: "Прегенериране", okLabel: "Прегенерирай", danger: false })) {
       const n = (await api.post(`/api/finance/fees/generate/${_finPeriod}`,
                                 { regenerate: true })).generated;
@@ -503,40 +716,63 @@ async function generateFees() {
   loadFinancePage();
 }
 
+// What the money did, in full. A surplus goes to the apartment's other unpaid
+// months first; only what is left after them is an advance.
+function _coveredText(others) {
+  const sum = others.reduce((s, m) => s + m.amount, 0);
+  const last = others[others.length - 1];
+  const partial = last.status === "partial";     // oldest first, so only the last can be
+  return others.length === 1
+    ? `${fmt(sum)} за ${periodLabel(last.period)}${partial ? " (частично)" : ""}`
+    : `${fmt(sum)} за още ${others.length} месеца${partial ? ` (${periodLabel(last.period)} — частично)` : ""}`;
+}
+
+function fillPayAmount(text) {
+  setVal("pAmt", text);
+  _modalDirty = true;
+  document.getElementById("pAmt").focus();
+}
+
 // The everyday action: money came in for this fee. Amount, date and method
 // are pre-filled, so the common case is "✓ Плати" → Enter.
-function payFee(feeId) {
-  const fee = _fees.find(f => f.id === feeId);
+function payFee(feeId, scope) {
+  const { fees, reload } = _feeScope(scope);
+  const fee = fees.find(f => f.id === feeId);
   if (!fee) return;
   const owed = Math.max(0, Math.round((fee.final_amount - fee.paid_amount) * 100) / 100);
+  const owesMore = fee.apt_owed - owed > 0.005;      // for other months too
   openModal(`Плащане — Ап. ${fee.apt_number}, ${periodLabel(fee.period)}`, `
     <div style="margin-bottom:14px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px">
       Такса: <strong>${fmt(fee.final_amount)}</strong>
       ${fee.paid_amount > 0 ? `· вече платено: <strong>${fmt(fee.paid_amount)}</strong>` : ''}
       · дължимо: <strong style="color:var(--red)">${fmt(owed)}</strong>
+      ${owesMore ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <span>Общо дължи <strong style="color:var(--red)">${fmt(fee.apt_owed)}</strong> за ${fee.apt_owed_months} месеца</span>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="fillPayAmount('${moneyInput(fee.apt_owed)}')">Плаща всичко</button>
+      </div>` : ''}
     </div>
     <div class="form-grid">
-      <div class="form-group"><label for="pAmt">Получена сума (€)</label><input id="pAmt" inputmode="decimal" value="${owed.toFixed(2).replace('.', ',')}" data-autofocus></div>
+      <div class="form-group"><label for="pAmt">Получена сума (€)</label><input id="pAmt" inputmode="decimal" value="${moneyInput(owed)}" data-autofocus></div>
       <div class="form-group"><label for="pDate">Дата</label><input id="pDate" type="date" value="${todayISO()}"></div>
       <div class="form-group"><label for="pPm">Начин на плащане</label>
-        <select id="pPm">${_pmOptions(_lastPm())}</select>
+        <select id="pPm">${_pmOptions(_payPm(fee))}</select>
       </div>
     </div>
     <div style="margin-top:10px;font-size:12px;color:var(--text3);line-height:1.5">
-      По-малка сума се записва като частично плащане. По-голяма — разликата
-      остава като аванс на апартамента и покрива следващите му такси.
+      По-малка сума се записва като частично плащане. По-голяма покрива и другите
+      неплатени месеци на апартамента, от най-стария; каквото остане, е аванс.
     </div>`, async () => {
-    const amount = formFloat("pAmt");
-    if (amount <= 0) { toast("Въведете положителна сума", "error"); return; }
     const pm = formVal("pPm");
     const r = await api.post(`/api/finance/fees/${fee.id}/pay`, {
-      amount, date: formVal("pDate"), payment_method: pm
+      amount: formVal("pAmt"), date: formVal("pDate"), payment_method: pm
     });
     _rememberPm(pm);
-    closeModal(); loadFinancePage();
-    toast(r.advance > 0
-      ? `Платено ${fmt(r.applied)}; ${fmt(r.advance)} остават като аванс`
-      : `Платено ${fmt(r.applied)}`, "success");
+    closeModal(); reload();
+    toast(`Платено ${fmt(r.applied)} за ${periodLabel(fee.period)}` +
+          (owed - r.applied > 0.005 ? " (частично)" : "") +
+          (r.others.length ? ` и ${_coveredText(r.others)}` : "") +
+          (r.credit_left > 0.005 ? `. Наличен аванс: ${fmt(r.credit_left)}` : ""), "success");
   });
 }
 
@@ -544,18 +780,19 @@ async function feeReceipt(feeId) {
   await openGeneratedPdf(`/api/reports/generate-receipt/${feeId}`);
 }
 
-function editFee(feeId) {
-  const fee = _fees.find(f => f.id === feeId);
+function editFee(feeId, scope) {
+  const { fees, reload } = _feeScope(scope);
+  const fee = fees.find(f => f.id === feeId);
   if (!fee) return;
   const credit = fee.credit_applied || 0;
-  openModal(`Корекция — Ап. ${fee.apt_number}`, `
+  openModal(`Корекция — Ап. ${fee.apt_number}, ${periodLabel(fee.period)}`, `
     <div style="margin-bottom:14px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px">
       Изчислена сума: <strong>${fmt(fee.calculated_amount)}</strong>
       · Платено: <strong>${fmt(fee.paid_amount)}</strong>
       ${credit > 0 ? `· от аванс: <strong>${fmt(credit)}</strong>` : ''}
     </div>
     <div class="form-grid">
-      <div class="form-group"><label for="fAdj">Корекция (±)</label><input id="fAdj" inputmode="decimal" value="${fee.adjustment||0}"></div>
+      <div class="form-group"><label for="fAdj">Корекция (±)</label><input id="fAdj" inputmode="decimal" value="${moneyInput(fee.adjustment)}"></div>
       <div class="form-group"><label for="fAdjNote">Причина</label><input id="fAdjNote" value="${escAttr(fee.adjustment_note)}"></div>
       <div class="form-group">
         <label for="fStatus">Статус</label>
@@ -577,25 +814,28 @@ function editFee(feeId) {
       за да го върнете, изтрийте самото авансово плащане.` : ''}
     </div>`, async () => {
     await api.put(`/api/finance/fees/${fee.id}`, {
-      adjustment: formFloat("fAdj"), adjustment_note: formVal("fAdjNote"),
+      adjustment: formVal("fAdj"), adjustment_note: formVal("fAdjNote"),
       status: formVal("fStatus"), paid_date: formVal("fPaidDate") || null,
       payment_method: formVal("fPm")
     });
-    closeModal(); loadFinancePage(); toast("Записано", "success");
+    closeModal(); reload(); toast("Записано", "success");
   });
 }
 
 // ── Income / expense transactions ─────────────────────────────
 function _txnForm(type, t) {
   const cats = _categories.filter(c => (c.type || "expense") === type);
-  const catOpts = cats.map(c =>
-    `<option value="${c.id}" ${t && t.category_id === c.id ? "selected" : ""}>${escAttr(c.group_name ? c.group_name + ' — ' : '')}${escAttr(c.name)}</option>`).join("");
+  // Nothing is chosen in advance: the first category in the list used to be,
+  // and an entry saved in a hurry went to the wrong place.
+  const chosen = t ? t.category_id : cats.length === 1 ? cats[0].id : null;
+  const catOpts = (chosen ? "" : `<option value="" selected>— изберете категория —</option>`) + cats.map(c =>
+    `<option value="${c.id}" ${chosen === c.id ? "selected" : ""}>${escAttr(c.group_name ? c.group_name + ' — ' : '')}${escAttr(c.name)}</option>`).join("");
   // A transaction may still point at a category that was deleted later.
   const orphan = t && t.category_id && !cats.some(c => c.id === t.category_id)
     ? `<option value="${t.category_id}" selected>${escAttr(t.category_name || "изтрита категория")}</option>` : "";
   return `
     <div class="form-grid">
-      <div class="form-group"><label for="tAmt">Сума (€)</label><input id="tAmt" inputmode="decimal" placeholder="0,00" value="${t ? String(t.amount).replace('.', ',') : ''}" data-autofocus></div>
+      <div class="form-group"><label for="tAmt">Сума (€)</label><input id="tAmt" inputmode="decimal" placeholder="0,00" value="${t ? moneyInput(t.amount) : ''}" data-autofocus></div>
       <div class="form-group"><label for="tDate">Дата</label><input id="tDate" type="date" value="${escAttr(t ? t.date : _defaultDate())}"></div>
       <div class="form-group full"><label for="tCat">Категория</label>
         <select id="tCat" required>${orphan}${catOpts}</select>
@@ -609,8 +849,8 @@ function _txnForm(type, t) {
 }
 
 function _txnPayload() {
-  const amount = formFloat("tAmt");
-  if (amount <= 0) { toast("Въведете положителна сума", "error"); return null; }
+  const amount = formVal("tAmt");
+  if (!amount) { toast("Въведете сума", "error"); return null; }
   const date = formVal("tDate");
   if (!date) { toast("Изберете дата", "error"); return null; }
   const catId = parseInt(formVal("tCat"));
@@ -619,10 +859,12 @@ function _txnPayload() {
            description: formVal("tDesc"), payment_method: formVal("tPm") };
 }
 
-// Tell the user where the entry went if its date is outside the month on screen.
-function _txnSavedToast(date) {
+// The amount as the server understood it, and where the entry went if its date
+// is outside the month on screen.
+function _txnSavedToast(date, amount) {
   const p = date.slice(0, 7);
-  toast(p === _finPeriod ? "Записано" : `Записано в ${periodLabel(p)} — по датата на записа`, "success");
+  const visible = _txnRange ? date >= _txnRange.from && date <= _txnRange.to : p === _finPeriod;
+  toast(`Записано: ${fmt(amount)}` + (visible ? "" : ` в ${periodLabel(p)} — по датата на записа`), "success");
 }
 
 function addTransaction(type) {
@@ -633,8 +875,8 @@ function addTransaction(type) {
   openModal(type === "expense" ? "Нов разход" : "Нов приход", _txnForm(type, null), async () => {
     const data = _txnPayload();
     if (!data) return;
-    await api.post("/api/finance/transactions", { type, ...data });
-    closeModal(); loadFinancePage(); _txnSavedToast(data.date);
+    const r = await api.post("/api/finance/transactions", { type, ...data });
+    closeModal(); loadFinancePage(); _txnSavedToast(data.date, r.amount);
   });
 }
 
@@ -645,8 +887,8 @@ function editTransaction(id) {
             _txnForm(t.type, t), async () => {
     const data = _txnPayload();
     if (!data) return;
-    await api.put(`/api/finance/transactions/${id}`, data);
-    closeModal(); loadFinancePage(); _txnSavedToast(data.date);
+    const r = await api.put(`/api/finance/transactions/${id}`, data);
+    closeModal(); loadFinancePage(); _txnSavedToast(data.date, r.amount);
   });
 }
 
@@ -674,10 +916,8 @@ function addTransfer(direction) {
         Движението не е приход и не е разход — общите приходи и разходи остават непроменени.
       </div>
     </div>`, async () => {
-    const amount = formFloat("trAmt");
-    if (amount <= 0) { toast("Въведете положителна сума", "error"); return; }
     await api.post("/api/finance/transfers", {
-      amount, date: formVal("trDate"), direction, note: formVal("trNote")
+      amount: formVal("trAmt"), date: formVal("trDate"), direction, note: formVal("trNote")
     });
     closeModal(); loadFinancePage(); toast("Записано", "success");
   });
@@ -690,11 +930,10 @@ async function delTransfer(id) {
 }
 
 function editOpeningBalances() {
-  const num = v => String(v || 0).replace(".", ",");
   openModal("Начално салдо", `
     <div class="form-grid">
-      <div class="form-group"><label for="obCash">В касата (€)</label><input id="obCash" inputmode="decimal" value="${num(_balances.opening_cash)}"></div>
-      <div class="form-group"><label for="obBank">В банката (€)</label><input id="obBank" inputmode="decimal" value="${num(_balances.opening_bank)}"></div>
+      <div class="form-group"><label for="obCash">В касата (€)</label><input id="obCash" inputmode="decimal" value="${moneyInput(_balances.opening_cash)}"></div>
+      <div class="form-group"><label for="obBank">В банката (€)</label><input id="obBank" inputmode="decimal" value="${moneyInput(_balances.opening_bank)}"></div>
     </div>
     <div style="margin-top:10px;font-size:12px;color:var(--text3);line-height:1.5">
       Парите, които етажната собственост е имала <strong>преди първия запис</strong>
@@ -702,23 +941,26 @@ function editOpeningBalances() {
       от която се смятат наличностите в касата и в банката.
     </div>`, async () => {
     await api.post("/api/finance/opening-balances", {
-      cash: formFloat("obCash"), bank: formFloat("obBank")
+      cash: formVal("obCash"), bank: formVal("obBank")
     });
     closeModal(); loadFinancePage(); toast("Записано", "success");
   });
 }
 
 // ── Advance payments ──────────────────────────────────────────
-function recordAdvancePayment(feeId) {
+function recordFeeAdvance(feeId) {
   const fee = _fees.find(f => f.id === feeId);
-  if (!fee) return;
-  const apt_id = fee.apt_id, apt_number = fee.apt_number;
+  if (fee) recordAdvancePayment(fee.apt_id, fee.apt_number, "month", fee.apt_payment_method);
+}
+
+function recordAdvancePayment(apt_id, apt_number, scope, aptPm) {
+  const { reload } = _feeScope(scope);
   openModal(`Авансово плащане — Ап. ${apt_number}`, `
     <div class="form-grid">
       <div class="form-group"><label for="advAmt">Сума (€)</label><input id="advAmt" inputmode="decimal" placeholder="0,00" data-autofocus></div>
       <div class="form-group"><label for="advDate">Дата</label><input id="advDate" type="date" value="${todayISO()}"></div>
       <div class="form-group"><label for="advPm">Начин на плащане</label>
-        <select id="advPm">${_pmOptions(_lastPm())}</select>
+        <select id="advPm">${_pmOptions(_aptPm(aptPm))}</select>
       </div>
       <div class="form-group full"><label for="advNote">Бележка</label><input id="advNote" placeholder="По желание"></div>
     </div>
@@ -726,26 +968,28 @@ function recordAdvancePayment(feeId) {
       Авансът се прилага веднага към неплатените такси на апартамента (от най-старата),
       а остатъкът покрива следващите месеци.
     </div>`, async () => {
-    const amount = formFloat("advAmt");
-    if (!amount || amount <= 0) { toast("Въведете валидна сума", "error"); return; }
     const pm = formVal("advPm");
-    await api.post("/api/finance/advance-payments", {
-      apt_id, amount, date: formVal("advDate"), note: formVal("advNote"),
+    const r = await api.post("/api/finance/advance-payments", {
+      apt_id, amount: formVal("advAmt"), date: formVal("advDate"), note: formVal("advNote"),
       payment_method: pm
     });
     _rememberPm(pm);
-    closeModal(); loadFinancePage(); toast("Авансовото плащане е записано и приложено", "success");
+    closeModal(); reload();
+    toast("Авансът е записан" +
+          (r.others.length ? `. От него са платени ${_coveredText(r.others).replace("още ", "")}` : "") +
+          (r.credit_left > 0.005 ? `. Наличен аванс: ${fmt(r.credit_left)}` : ""), "success");
   });
 }
 
-function editAdvancePayment(advId) {
-  const adv = _advances.find(a => a.id === advId);
+function editAdvancePayment(advId, scope) {
+  const { advances, reload } = _feeScope(scope);
+  const adv = advances.find(a => a.id === advId);
   if (!adv) return;
   const used = Math.round((adv.amount - adv.remaining) * 100) / 100;
   openModal(`Редактиране на аванс — Ап. ${adv.apt_number}`, `
     <div class="form-grid">
-      <div class="form-group"><label for="eadvAmt">Сума (€)</label><input id="eadvAmt" inputmode="decimal" value="${adv.amount}"></div>
-      <div class="form-group"><label for="eadvRem">Остатък (€)</label><input id="eadvRem" inputmode="decimal" value="${adv.remaining}"></div>
+      <div class="form-group"><label for="eadvAmt">Сума (€)</label><input id="eadvAmt" inputmode="decimal" value="${moneyInput(adv.amount)}"></div>
+      <div class="form-group"><label for="eadvRem">Остатък (€)</label><input id="eadvRem" inputmode="decimal" value="${moneyInput(adv.remaining)}"></div>
       <div class="form-group"><label for="eadvDate">Дата</label><input id="eadvDate" type="date" value="${escAttr(adv.date)}"></div>
       <div class="form-group"><label for="eadvPm">Начин на плащане</label>
         <select id="eadvPm">${_pmOptions(adv.payment_method)}</select>
@@ -757,20 +1001,18 @@ function editAdvancePayment(advId) {
       ${used > 0 ? `От този аванс вече са приложени <strong>${fmt(used)}</strong> към такси —
         остатъкът не може да стане по-голям от сумата минус тях.` : ''}
     </div>`, async () => {
-    const amount    = formFloat("eadvAmt");
-    const remaining = formFloat("eadvRem");
-    if (amount < 0 || remaining < 0) { toast("Стойностите не могат да са отрицателни", "error"); return; }
-    if (remaining > amount) { toast("Остатъкът не може да надвишава сумата", "error"); return; }
     await api.put(`/api/finance/advance-payments/${adv.id}`, {
-      amount, remaining, date: formVal("eadvDate"), note: formVal("eadvNote"),
+      amount: formVal("eadvAmt"), remaining: formVal("eadvRem"),
+      date: formVal("eadvDate"), note: formVal("eadvNote"),
       payment_method: formVal("eadvPm")
     });
-    closeModal(); loadFinancePage(); toast("Записано", "success");
+    closeModal(); reload(); toast("Записано", "success");
   });
 }
 
-async function delAdvancePayment(id) {
-  const adv = _advances.find(a => a.id === id);
+async function delAdvancePayment(id, scope) {
+  const { advances, reload } = _feeScope(scope);
+  const adv = advances.find(a => a.id === id);
   const used = adv ? Math.round((adv.amount - adv.remaining) * 100) / 100 : 0;
   const msg = used > 0
     ? `Изтриване на авансовото плащане?\n\nОт него вече са приложени ${fmt(used)} към такси. ` +
@@ -779,20 +1021,20 @@ async function delAdvancePayment(id) {
     : "Изтриване на авансовото плащане?";
   if (!await confirmDialog(msg)) return;
   const r = await api.del(`/api/finance/advance-payments/${id}`);
-  loadFinancePage();
+  reload();
   toast(r.reversed_credit > 0
     ? `Изтрито; ${fmt(r.reversed_credit)} са върнати като дължими по таксите`
     : "Изтрито", "success");
 }
 
-async function applyCredit(fee_id) {
+async function applyCredit(fee_id, scope) {
   const result = await api.post(`/api/finance/fees/${fee_id}/apply-credit`, {});
   if (result.applied > 0) {
     toast(`Приложен аванс: ${fmt(result.applied)}`, "success");
   } else {
     toast("Няма наличен аванс за прилагане");
   }
-  loadFinancePage();
+  _feeScope(scope).reload();
 }
 
 // ── Fee settings ──────────────────────────────────────────────
@@ -804,10 +1046,10 @@ async function showFeeSettings() {
   openModal("Настройки на таксите", `
     <div class="form-grid">
       <div class="form-group full"><label for="fsFrom">В сила от (месец)</label><input id="fsFrom" type="month" value="${escAttr(fs.valid_from)}"></div>
-      <div class="form-group"><label for="fsFixed">Фиксирана такса (€)</label><input id="fsFixed" inputmode="decimal" value="${fs.fixed_fee||0}"></div>
-      <div class="form-group"><label for="fsRes">Такса на живущ (€)</label><input id="fsRes" inputmode="decimal" value="${fs.per_resident_fee||0}"></div>
-      <div class="form-group"><label for="fsDog">Добавка куче (€)</label><input id="fsDog" inputmode="decimal" value="${fs.dog_fee||0}"></div>
-      <div class="form-group"><label for="fsElev">Такса асансьор (€)</label><input id="fsElev" inputmode="decimal" value="${fs.elevator_fee||0}"></div>
+      <div class="form-group"><label for="fsFixed">Фиксирана такса (€)</label><input id="fsFixed" inputmode="decimal" value="${moneyInput(fs.fixed_fee)}"></div>
+      <div class="form-group"><label for="fsRes">Такса на живущ (€)</label><input id="fsRes" inputmode="decimal" value="${moneyInput(fs.per_resident_fee)}"></div>
+      <div class="form-group"><label for="fsDog">Добавка куче (€)</label><input id="fsDog" inputmode="decimal" value="${moneyInput(fs.dog_fee)}"></div>
+      <div class="form-group"><label for="fsElev">Такса асансьор (€)</label><input id="fsElev" inputmode="decimal" value="${moneyInput(fs.elevator_fee)}"></div>
     </div>
     <div style="margin-top:6px;font-size:12px;color:var(--text3);line-height:1.5">
       Показана е тарифата, която важи за ${esc(periodLabel(_finPeriod))}.
@@ -822,10 +1064,10 @@ async function showFeeSettings() {
     }
     await api.post("/api/finance/fee-settings", {
       valid_from: formVal("fsFrom"),
-      fixed_fee: formFloat("fsFixed"),
-      per_resident_fee: formFloat("fsRes"),
-      dog_fee: formFloat("fsDog"),
-      elevator_fee: formFloat("fsElev")
+      fixed_fee: formVal("fsFixed") || "0",
+      per_resident_fee: formVal("fsRes") || "0",
+      dog_fee: formVal("fsDog") || "0",
+      elevator_fee: formVal("fsElev") || "0"
     });
     closeModal(); loadFinancePage(); toast("Записано", "success");
   });
