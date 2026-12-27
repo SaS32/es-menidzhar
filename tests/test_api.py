@@ -1,4 +1,6 @@
 # The HTTP layer: guards, validation, exports, PDFs.
+from urllib.parse import unquote
+
 import core
 from conftest import fee_of
 
@@ -154,14 +156,19 @@ def test_generating_for_one_apartment_uses_its_advance(client, building):
 
 
 def test_apartment_fees_csv(client, building):
-    a1, _ = building
+    # Number and database id differ, as they do in any real building, and the
+    # number ends in a Cyrillic letter, which an HTTP header cannot carry as is.
+    apt = core.create_apartment("12А", 3, 70, 4.5, 0, "")
+    core.add_resident(apt, "Нина Нинова", "", "", "", "resident")
     core.generate_monthly_fees("2026-01")
     core.generate_monthly_fees("2026-02")
-    text = client.get(f"/api/export/apartment-fees/{a1}.csv").data.decode("utf-8-sig")
-    lines = text.strip().split("\r\n")
-    assert lines[0].startswith("Месец;")
-    assert [x[:7] for x in lines[1:]] == ["2026-02", "2026-01"]
-    assert "23,00" in lines[1]
+    r = client.get(f"/api/export/apartment-fees/{apt}.csv")
+    lines = r.data.decode("utf-8-sig").strip().split("\r\n")
+    assert lines[0].startswith("Апартамент;Месец;")
+    assert [x.split(";")[:2] for x in lines[1:]] == [["12А", "2026-02"], ["12А", "2026-01"]]
+    assert "15,00" in lines[1]
+    disposition = r.headers["Content-Disposition"]
+    assert disposition.isascii() and unquote(disposition).endswith("taksi_ap_12А.csv")
     assert client.get("/api/export/apartment-fees/999.csv").status_code == 404
 
 

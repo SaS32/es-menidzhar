@@ -1018,7 +1018,7 @@ def _output_dir(output_dir):
     return output_dir
 
 
-def _safe_name(text):
+def safe_name(text):
     """Apartment numbers are free text — keep file names filesystem-safe."""
     return "".join(ch if ch.isalnum() else "_" for ch in str(text)) or "x"
 
@@ -1035,7 +1035,7 @@ def generate_apartment_statement(apt_id, output_dir=None):
     today = datetime.now().strftime("%Y-%m-%d")
 
     _GEN_AT  = datetime.now().strftime("%d.%m.%Y %H:%M")
-    filename = f"izvlechenie_ap_{_safe_name(number)}_{today}.pdf"
+    filename = f"izvlechenie_ap_{safe_name(number)}_{today}.pdf"
     filepath = os.path.join(output_dir, filename)
     doc = SimpleDocTemplate(
         filepath, pagesize=A4,
@@ -1134,7 +1134,7 @@ def generate_fee_receipt(fee_id, output_dir=None):
     method = _PM_BG.get(fee["payment_method"] or "bank", "")
 
     _GEN_AT  = datetime.now().strftime("%d.%m.%Y %H:%M")
-    filename = f"kvitancia_ap_{_safe_name(number)}_{period}.pdf"
+    filename = f"kvitancia_ap_{safe_name(number)}_{period}.pdf"
     filepath = os.path.join(output_dir, filename)
     doc = SimpleDocTemplate(
         filepath, pagesize=A4,

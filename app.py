@@ -1,14 +1,14 @@
 import os, re, sys, io, csv, json, webbrowser, threading
 from datetime import datetime
 from urllib.parse import urlsplit
-from flask import Flask, Response, render_template, request, jsonify, send_file, abort
+from flask import Flask, render_template, request, jsonify, send_file, abort
 from werkzeug.exceptions import HTTPException
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.database import init_db, get_connection, backup_db
 from core.paths import RESOURCE_DIR, data
 import core
-from reports.pdf_generator import generate_monthly_report, generate_residents_report
+from reports.pdf_generator import generate_monthly_report, generate_residents_report, safe_name
 
 # Run schema creation/migrations regardless of how the app is started
 # (python app.py, flask run, WSGI). Daily backup before touching the schema.
@@ -671,9 +671,10 @@ def _csv_response(filename, header, rows):
     w.writerow(header)
     for r in rows:
         w.writerow([cell(v) for v in r])
-    return Response(
-        "\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    # send_file also encodes a Cyrillic file name (apartment "12А") — as it is,
+    # it cannot travel in an HTTP header.
+    return send_file(io.BytesIO(("\ufeff" + buf.getvalue()).encode("utf-8")),
+                     mimetype="text/csv", as_attachment=True, download_name=filename)
 
 
 _STATUS_BG = {"paid": "Платено", "partial": "Частично", "pending": "Очаква"}
@@ -702,16 +703,20 @@ def api_export_fees(period):
 @app.route("/api/export/apartment-fees/<int:apt_id>.csv")
 def api_export_apartment_fees(apt_id):
     """The fees of one apartment for all months, newest first."""
-    rows = [(f["period"], f["residents_count"], f["has_dog"],
+    st = core.get_apartment_statement(apt_id)
+    # The number people know the apartment by — never the database id, which is
+    # usually the number of some other apartment.
+    number = st["apartment"]["number"]
+    rows = [(number, f["period"], f["residents_count"], f["has_dog"],
              float(f["calculated_amount"] or 0), float(f["adjustment"] or 0),
              f["adjustment_note"], float(f["final_amount"] or 0),
              float(f["paid_amount"] or 0), float(max(0.0, f["owed"] or 0)),
              _STATUS_BG.get(f["status"], f["status"]), f["paid_date"],
              _PM_BG.get(f["payment_method"] or "bank"))
-            for f in core.get_apartment_statement(apt_id)["fees"]]
+            for f in st["fees"]]
     return _csv_response(
-        f"taksi_apartament_{apt_id}.csv",
-        ["Месец", "Живущи", "Кучета", "Изчислена", "Корекция", "Причина",
+        f"taksi_ap_{safe_name(number)}.csv",
+        ["Апартамент", "Месец", "Живущи", "Кучета", "Изчислена", "Корекция", "Причина",
          "Крайна", "Платено", "Дължимо", "Статус", "Дата на плащане", "Начин"],
         rows)
 

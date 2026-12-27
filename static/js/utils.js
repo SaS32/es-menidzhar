@@ -101,6 +101,8 @@ let _modalDirty = false;
 
 // ── Confirm dialog (replaces native confirm) ──────────────────
 // Usage: if (!await confirmDialog("Изтриване на записа?")) return;
+// opts.altLabel adds a second way to go ahead; choosing it resolves to "alt".
+// "Отказ", Escape and a click outside always resolve to false — do nothing.
 function confirmDialog(message, opts = {}) {
   return new Promise(resolve => {
     const ov = document.createElement("div");
@@ -110,7 +112,8 @@ function confirmDialog(message, opts = {}) {
         <div class="modal-header"><h3>${escAttr(opts.title || "Потвърждение")}</h3></div>
         <div class="modal-body" style="font-size:13px;line-height:1.5;white-space:pre-line">${escAttr(message)}</div>
         <div class="modal-footer">
-          <button class="btn btn-secondary" data-act="no">${escAttr(opts.noLabel || "Отказ")}</button>
+          <button class="btn btn-secondary" data-act="no">Отказ</button>
+          ${opts.altLabel ? `<button class="btn btn-secondary" data-act="alt">${escAttr(opts.altLabel)}</button>` : ""}
           <button class="btn ${opts.danger === false ? 'btn-primary' : 'btn-danger'}" data-act="yes">${escAttr(opts.okLabel || "Изтрий")}</button>
         </div>
       </div>`;
@@ -124,6 +127,8 @@ function confirmDialog(message, opts = {}) {
     document.addEventListener("keydown", onKey, true);
     ov.querySelector('[data-act="no"]').onclick  = () => done(false);
     ov.querySelector('[data-act="yes"]').onclick = () => done(true);
+    const alt = ov.querySelector('[data-act="alt"]');
+    if (alt) alt.onclick = () => done("alt");
     ov.onclick = e => { if (e.target === ov) done(false); };
     ov.querySelector('[data-act="yes"]').focus();
   });

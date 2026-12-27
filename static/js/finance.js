@@ -207,28 +207,62 @@ function _feeUntouched(f) {
 function _feePmNote(f) {
   const paidByHand = f.paid_amount - (f.credit_applied || 0) > 0.005;
   const known = paidByHand || (f.status !== "paid" && f.apt_payment_method);
-  return known ? `<div class="text-muted text-sm" style="white-space:nowrap">${_pmLabel(f.payment_method)}</div>` : "";
+  return known ? `<div class="cell-note">${_pmLabel(f.payment_method)}</div>` : "";
+}
+
+const _DASH = '<span class="muted">—</span>';
+
+function _feeDogs(f) {
+  return f.has_dog ? `${f.has_dog > 1 ? f.has_dog + ' × ' : ''}🐕` : "";
+}
+function _feePaid(f) {
+  return f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : _DASH;
+}
+function _feeOwed(f) {
+  const owed = f.final_amount - f.paid_amount;
+  return owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : _DASH;
+}
+
+// Финанси has the whole window: a column for everything the fee is made of.
+function _monthFeeCells(f) {
+  return `
+      <td class="bold">№ ${esc(f.apt_number)}</td>
+      <td>${f.residents_count}</td>
+      <td>${_feeDogs(f) || _DASH}</td>
+      <td>${(f.uses_elevator === 0) ? '<span class="muted">освободен</span>' : '🛗'}</td>
+      <td>${fmt(f.calculated_amount)}</td>
+      <td>${f.adjustment ? `<span title="${escAttr(f.adjustment_note)}">${fmtSign(f.adjustment)}</span>` : _DASH}</td>
+      <td class="bold">${fmt(f.final_amount)}</td>
+      <td>${_feePaid(f)}</td>
+      <td>${_feeOwed(f)}</td>
+      <td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : _DASH}</td>`;
+}
+
+// The open apartment shares the window with the list of apartments. A column
+// for everything made its table wider than a laptop screen, with the buttons
+// out of sight — so here the details go on a second line: under the month what
+// the fee was calculated from, under the amounts the correction and the date.
+function _aptFeeCells(f) {
+  const basis = [f.residents_count === 1 ? "1 живущ" : `${f.residents_count} живущи`, _feeDogs(f),
+                 f.uses_elevator === 0 ? "без асансьор" : "🛗"].filter(Boolean).join(" · ");
+  const correction = f.adjustment ? `
+        <div class="cell-note" title="${escAttr(`Изчислена: ${fmt(f.calculated_amount)}` +
+          (f.adjustment_note ? `. Причина: ${f.adjustment_note}` : ""))}">корекция ${fmtSign(f.adjustment)}</div>` : "";
+  return `
+      <td><span class="bold">${esc(periodLabel(f.period))}</span><div class="cell-note">${basis}</div></td>
+      <td><span class="bold">${fmt(f.final_amount)}</span>${correction}</td>
+      <td>${_feePaid(f)}${f.paid_date ? `<div class="cell-note">${esc(f.paid_date)}</div>` : ""}</td>
+      <td>${_feeOwed(f)}</td>`;
 }
 
 function _feeRow(f, scope = "month") {
-  const owed = Math.max(0, f.final_amount - f.paid_amount);
   const unpaid = f.status !== "paid";
   const inApt = scope === "apt";
   const arg = `${f.id},'${scope}'`;
   return `
     <tr class="row-${f.status}">
-      <td class="bold">${inApt ? esc(periodLabel(f.period)) : `№ ${esc(f.apt_number)}`}</td>
-      <td>${f.residents_count}</td>
-      <td>${f.has_dog ? `${f.has_dog > 1 ? f.has_dog + ' × ' : ''}🐕` : '<span class="muted">—</span>'}</td>
-      <td>${(f.uses_elevator === 0) ? '<span class="muted">освободен</span>' : '🛗'}</td>
-      <td>${fmt(f.calculated_amount)}</td>
-      <td>${f.adjustment ? `<span title="${escAttr(f.adjustment_note)}">${fmtSign(f.adjustment)}</span>` : '<span class="muted">—</span>'}</td>
-      <td class="bold">${fmt(f.final_amount)}</td>
-      <td>${f.paid_amount > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.paid_amount)}</span>` : '<span class="muted">—</span>'}</td>
-      <td>${owed > 0.005 ? `<span style="color:var(--red);font-weight:600">${fmt(owed)}</span>` : '<span class="muted">—</span>'}</td>
-      ${inApt ? '' : `<td>${f.credit_balance > 0 ? `<span style="color:var(--green);font-weight:600">${fmt(f.credit_balance)}</span>` : '<span class="muted">—</span>'}</td>`}
+      ${inApt ? _aptFeeCells(f) : _monthFeeCells(f)}
       <td>${feeStatusBadge(f.status)}${_feePmNote(f)}</td>
-      ${inApt ? `<td class="muted">${esc(f.paid_date)}</td>` : ''}
       <td style="white-space:nowrap">
         ${unpaid ? `<button class="btn btn-primary btn-sm" title="Запиши плащане" onclick="payFee(${arg})">✓ Плати</button>` : ''}
         ${f.credit_balance > 0 && unpaid ? `<button class="btn btn-secondary btn-sm" title="Приложи наличния аванс към таксата" onclick="applyCredit(${arg})">↳ аванс</button>` : ''}
@@ -258,7 +292,10 @@ function _advanceRow(a, scope = "month") {
     </tr>`;
 }
 
+let _finLoad = 0;   // number of the newest loadFinancePage call
+
 async function loadFinancePage() {
+  const load = ++_finLoad;
   const [dFrom, dTo] = _periodRange(_finPeriod);
   const txnQuery = _txnRange
     ? `date_from=${_txnRange.from}&date_to=${_txnRange.to}` : `period=${_finPeriod}`;
@@ -275,6 +312,9 @@ async function loadFinancePage() {
       api.get("/api/finance/cash-balance"),
       api.get("/api/finance/balances"),
     ]);
+  // Another month or period was chosen while this one was loading. Its name is
+  // already on screen, so these rows would end up under the wrong label.
+  if (load !== _finLoad) return;
   _categories = categories;
   _fees = fees;
   _advances = advances;
@@ -342,7 +382,7 @@ async function loadFinancePage() {
             <button class="btn btn-primary btn-sm" onclick="generateFees()">⟳ Генерирай таксите</button>
           </div>
         </div>
-        <div class="table-wrap sticky">
+        <div class="table-wrap sticky fees">
           <table>
             <thead><tr><th>Апарт.</th><th>Живущи</th><th>Куче</th><th>Асансьор</th><th>Изчислена</th><th>Корекция</th><th>Крайна</th><th>Платено</th><th>Дължимо</th><th>Аванс</th><th>Статус</th><th></th></tr></thead>
             <tbody>
@@ -605,7 +645,7 @@ async function generateFees() {
           "Да се прегенерират ли НЕПЛАТЕНИТЕ такси с актуалните данни " +
           "(живущи, кучета, настройки)?\n" +
           "Платените и частично платените се запазват. " +
-          "Ръчните корекции на неплатените също се запазват.",
+          "Ръчните корекции и начинът на плащане на неплатените също се запазват.",
           { title: "Прегенериране", okLabel: "Прегенерирай", danger: false })) {
       const n = (await api.post(`/api/finance/fees/generate/${_finPeriod}`,
                                 { regenerate: true })).generated;

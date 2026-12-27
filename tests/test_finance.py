@@ -105,6 +105,23 @@ def test_regenerate_keeps_manual_adjustments(building):
            (-5.0, "отстъпка", 15.0)
 
 
+def test_regenerate_keeps_the_payment_method(building):
+    """Recalculating the amount is no reason to change how the fee is paid —
+    neither one set by hand on the fee, nor the one it was generated with when
+    the apartment's usual method was later changed for new fees only."""
+    a1, a2 = building
+    core.generate_monthly_fees("2026-02")
+    core.update_monthly_fee(fee_of(a1, "2026-02")["id"], 0, "", "pending", None, "cash")
+    core.set_payment_method(a2, "cash")
+    core.generate_monthly_fees("2026-02", regenerate=True)
+    assert fee_of(a1, "2026-02")["payment_method"] == "cash"
+    assert fee_of(a2, "2026-02")["payment_method"] == "bank"
+    # A fee that is really new follows the apartment.
+    core.generate_monthly_fees("2026-03", regenerate=True)
+    assert fee_of(a1, "2026-03")["payment_method"] == "bank"
+    assert fee_of(a2, "2026-03")["payment_method"] == "cash"
+
+
 def test_regenerate_keeps_debts_it_cannot_rebuild(building):
     """Archived apartments get no new fees and a month may have no tariff — in
     both cases the old unpaid row has to survive a regeneration."""

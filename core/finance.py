@@ -157,20 +157,21 @@ def generate_monthly_fees(period, regenerate=False, apt_id=None):
         conn.close()
         return 0  # no fee settings configured yet — nothing to generate
 
-    # Manual corrections on the rows about to be rebuilt are carried over —
-    # a discount agreed for the month must not vanish because the resident
-    # count was refreshed.
+    # What was decided by hand on the rows about to be rebuilt is carried over:
+    # the correction — a discount agreed for the month must not vanish because
+    # the resident count was refreshed — and the payment method, which only
+    # set_payment_method(update_unpaid=True) or the user may change.
     # Archived apartments get no new fees, so their old debts must stay put.
-    kept_adjustments = {}
+    kept = {}
     if regenerate:
         rebuilt = ("FROM monthly_fees WHERE period=? AND status='pending' "
                    "AND (? IS NULL OR apt_id=?) "
                    "AND apt_id IN (SELECT id FROM apartments WHERE archived_at IS NULL)")
-        for r in conn.execute("SELECT apt_id, adjustment, adjustment_note " + rebuilt,
-                              (period, apt_id, apt_id)):
-            if r["adjustment"] or r["adjustment_note"]:
-                kept_adjustments[r["apt_id"]] = (r["adjustment"] or 0.0,
-                                                 r["adjustment_note"])
+        for r in conn.execute(
+                "SELECT apt_id, adjustment, adjustment_note, payment_method " + rebuilt,
+                (period, apt_id, apt_id)):
+            kept[r["apt_id"]] = (r["adjustment"] or 0.0, r["adjustment_note"] or None,
+                                 r["payment_method"])
         conn.execute("DELETE " + rebuilt, (period, apt_id, apt_id))
         conn.commit()
 
@@ -212,7 +213,7 @@ def generate_monthly_fees(period, regenerate=False, apt_id=None):
         )
 
         # Step 5 – persist the fee row; final_amount starts equal to calculated_amount
-        adj, adj_note = kept_adjustments.get(apt["id"], (0.0, None))
+        adj, adj_note, pm = kept.get(apt["id"], (0.0, None, None))
         conn.execute("""
             INSERT INTO monthly_fees
               (apt_id, period, residents_count, has_dog, uses_elevator,
@@ -223,7 +224,7 @@ def generate_monthly_fees(period, regenerate=False, apt_id=None):
         """, (apt["id"], period, res, dogs, elev,
               fs["fixed_fee"], fs["per_resident_fee"], fs["dog_fee"], elev_fee,
               amount, adj, adj_note, calculate_final_amount(amount, adj),
-              apt["payment_method"] or "bank"))
+              pm or apt["payment_method"] or "bank"))
         created += 1
 
     conn.execute(

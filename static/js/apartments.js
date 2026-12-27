@@ -227,7 +227,7 @@ async function loadAptDetail(id) {
         </table>
       </div>
 
-      <!-- Fees & payments section: same rows and dialogs as Финанси → Такси -->
+      <!-- Fees & payments section: same buttons and dialogs as Финанси → Такси -->
       <div class="flex-between" style="margin:20px 0 8px;gap:12px;flex-wrap:wrap">
         <div class="bold">Такси и плащания${unpaidCount ? ` <span class="badge badge-amber" style="margin-left:4px" title="Неплатени">${unpaidCount}</span>` : ''}</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -253,12 +253,12 @@ async function loadAptDetail(id) {
           ${apt.payment_method ? '<option value="">— без избор —</option>' : ''}
         </select>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap fees">
         <table>
-          <thead><tr><th>Месец</th><th>Живущи</th><th>Куче</th><th>Асансьор</th><th>Изчислена</th><th>Корекция</th><th>Крайна</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th>Платено на</th><th></th></tr></thead>
+          <thead><tr><th>Месец</th><th>Начислено</th><th>Платено</th><th>Дължимо</th><th>Статус</th><th></th></tr></thead>
           <tbody>
             ${shownFees.length ? shownFees.map(f => _feeRow(f, "apt")).join("") :
-              _emptyRow(12, _aptFees.length ? "Всички такси на апартамента са платени ✓" : "Още няма начислени такси")}
+              _emptyRow(6, _aptFees.length ? "Всички такси на апартамента са платени ✓" : "Още няма начислени такси")}
           </tbody>
         </table>
       </div>
@@ -295,11 +295,19 @@ async function setAptPaymentMethod(method) {
   const others = method ? _aptFees.filter(f => f.status !== "paid" &&
     !(f.paid_amount - (f.credit_applied || 0) > 0.005) &&
     (f.payment_method || "bank") !== method).length : 0;
-  const update_unpaid = others > 0 && await confirmDialog(
-    `Новите такси на ап. ${apt.number} ще се генерират с начин „${_pmLabel(method)}“.\n\n` +
-    `Да се смени ли и по вече генерираните неплатени такси (${others} бр.)? ` +
-    "Платените не се променят.",
-    { title: "Начин на плащане", okLabel: "Смени и по тях", noLabel: "Само за новите", danger: false });
+  let update_unpaid = false;
+  if (others > 0) {
+    const answer = await confirmDialog(
+      `Новите такси на ап. ${apt.number} ще се генерират с начин „${_pmLabel(method)}“.\n\n` +
+      `Да се смени ли и по вече генерираните неплатени такси (${others} бр.)? ` +
+      "Платените не се променят.",
+      { title: "Начин на плащане", okLabel: "Смени и по тях", altLabel: "Само за новите", danger: false });
+    if (!answer) {
+      setVal("aptPm", apt.payment_method);   // nothing was saved — show what is stored
+      return;
+    }
+    update_unpaid = answer === true;
+  }
   try {
     await api.put(`/api/apartments/${apt.id}/payment-method`, { payment_method: method, update_unpaid });
     toast(method ? `Начин на плащане: ${_pmLabel(method)}` : "Начинът на плащане е изчистен", "success");
@@ -335,7 +343,7 @@ function generateAptFee() {
     if (old && !await confirmDialog(
         `Таксата за ${periodLabel(period)} вече е генерирана.\n` +
         "Да се преизчисли ли с актуалните данни (живущи, кучета, тарифа)?\n" +
-        "Ръчната корекция се запазва.",
+        "Ръчната корекция и начинът на плащане се запазват.",
         { title: "Прегенериране", okLabel: "Прегенерирай", danger: false })) return;
     const r = await api.post(`/api/finance/fees/generate/${period}`,
                              { apt_id: apt.id, regenerate: !!old });
