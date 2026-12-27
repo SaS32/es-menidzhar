@@ -23,18 +23,22 @@ async function loadDashboard() {
     <div class="card">
       <div class="card-header">
         <div class="card-title">Задължения по апартаменти (всички периоди)</div>
-        <span class="badge badge-red">${d.debtors.length} апарт.</span>
+        <span class="badge badge-red">${plural(d.debtors.length, "апартамент", "апартамента")}</span>
       </div>
       <div class="table-wrap" style="border:none;box-shadow:none;border-radius:0">
         <table>
-          <thead><tr><th>Апарт.</th><th>Месеци</th><th>Периоди</th><th style="text-align:right">Дължимо</th></tr></thead>
+          <thead><tr><th>Апарт.</th><th>Собственик</th><th>Телефон</th><th>Неплатени месеци</th><th style="text-align:right">Дължимо</th></tr></thead>
           <tbody>
-            ${d.debtors.map(x => `
-              <tr>
-                <td class="bold">№ ${esc(x.number)}</td>
-                <td>${x.months}</td>
-                <td class="muted text-sm">${esc(x.periods)}</td>
-                <td style="text-align:right;color:var(--red);font-weight:600">${fmt(x.owed)}</td>
+            ${/* Not when text was just selected: that is somebody copying the phone. */
+              d.debtors.map(x => `
+              <tr class="row-link" title="Отвори апартамента"
+                  onclick="if (!getSelection().toString()) openApartment(${x.apt_id})">
+                <td class="bold"><a href="#" onclick="event.stopPropagation();openApartment(${x.apt_id});return false">№ ${esc(x.number)}</a>${
+                  x.archived_at ? ' <span class="badge badge-gray">архивиран</span>' : ''}</td>
+                <td>${esc(x.owner_name)}</td>
+                <td style="white-space:nowrap">${phoneHtml(x.owner_phone) || "—"}</td>
+                <td><span class="bold">${x.months}</span> <span class="muted">· ${esc(periodRanges(x.periods))}</span></td>
+                <td style="text-align:right;white-space:nowrap;color:var(--red);font-weight:600">${fmt(x.owed)}</td>
               </tr>`).join("")}
           </tbody>
         </table>
@@ -53,7 +57,7 @@ async function loadDashboard() {
   const noFeesHint = d.month_fee_rows === 0 ? `
     <div style="margin:0 0 16px;padding:10px 14px;background:var(--amber-lt);border:1px solid var(--amber);border-radius:var(--radius);font-size:13px;color:var(--amber)">
       ⚠ Таксите за ${monthLbl} още не са генерирани.
-      <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="switchPage('finance')">Генерирай във Финанси</button>
+      <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="openFinanceMonth('${d.period}')">Генерирай във Финанси</button>
     </div>` : "";
 
   document.getElementById("dashBody").innerHTML = `
@@ -79,7 +83,7 @@ async function loadDashboard() {
       </div>
     </div>
     <div class="text-sm text-muted" style="margin:-12px 0 20px">
-      ${d.apt_count} апартамента · ${d.res_count} живущи · предплатен аванс от собственици: ${fmt(d.advance_total)}
+      ${plural(d.apt_count, "апартамент", "апартамента")} · ${plural(d.res_count, "живущ", "живущи")} · предплатен аванс от собственици: ${fmt(d.advance_total)}
     </div>
     ${debtorsBlock}`;
 }

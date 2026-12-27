@@ -4,6 +4,7 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
+  color-scheme: light;
   --bg:        #F4F5F9;
   --surface:   #FFFFFF;
   --surface2:  #F8F9FC;
@@ -12,19 +13,25 @@
 
   --text:      #111827;
   --text2:     #374151;
-  --text3:     #6B7280;
-  --text4:     #9CA3AF;
+  /* Every text colour below reads at 4.5:1 or better on all the backgrounds
+     it is used on, its own light tint included. Keep it so when changing them. */
+  --text3:     #565D6B;
+  --text4:     #656C7A;
 
   --accent:    #2563EB;
   --accent-lt: #EFF6FF;
   --accent-dk: #1D4ED8;
 
-  --green:     #059669;
+  --green:     #047857;
   --green-lt:  #ECFDF5;
-  --red:       #DC2626;
+  --red:       #C81E1E;
   --red-lt:    #FEF2F2;
-  --amber:     #D97706;
+  --amber:     #B45309;
   --amber-lt:  #FFFBEB;
+
+  /* The main button. White text on it in both themes. */
+  --primary:    #111827;
+  --primary-dk: #374151;
 
   --radius:    8px;
   --radius-lg: 12px;
@@ -35,6 +42,7 @@
 
 /* ── Dark theme ──────────────────────────────────────────── */
 [data-theme="dark"] {
+  color-scheme: dark;     /* date pickers, lists and scrollbars of the browser */
   --bg:        #0F1117;
   --surface:   #1A1D27;
   --surface2:  #21253A;
@@ -43,19 +51,22 @@
 
   --text:      #F0F2FA;
   --text2:     #C8CEDE;
-  --text3:     #7B849E;
-  --text4:     #4E566A;
+  --text3:     #98A1BB;
+  --text4:     #8D96AE;
 
-  --accent:    #3B82F6;
-  --accent-lt: rgba(59,130,246,.15);
+  --accent:    #60A5FA;
+  --accent-lt: rgba(96,165,250,.15);
   --accent-dk: #2563EB;
 
   --green:     #10B981;
   --green-lt:  rgba(16,185,129,.15);
-  --red:       #EF4444;
-  --red-lt:    rgba(239,68,68,.15);
+  --red:       #F87171;
+  --red-lt:    rgba(248,113,113,.12);
   --amber:     #F59E0B;
   --amber-lt:  rgba(245,158,11,.15);
+
+  --primary:    #2563EB;
+  --primary-dk: #1D4ED8;
 
   --shadow:    0 1px 3px rgba(0,0,0,.4), 0 1px 2px rgba(0,0,0,.3);
   --shadow-md: 0 4px 12px rgba(0,0,0,.5), 0 2px 4px rgba(0,0,0,.3);
@@ -65,14 +76,16 @@
 html, body { height: 100%; font-family: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 14px; color: var(--text); background: var(--bg); }
 
 /* ── Layout ──────────────────────────────────────────────── */
-.layout { display: flex; height: 100vh; overflow: hidden; }
+/* Larger text (applyZoom in app.js) does not change vh, hence the division:
+   without it the page grew taller than the window. */
+.layout { display: flex; height: calc(100vh / var(--zoom, 1)); overflow: hidden; }
 
 .sidebar {
   width: 220px; min-width: 220px;
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex; flex-direction: column;
-  padding: 0;
+  padding: 0; overflow-y: auto;
 }
 
 .sidebar-logo {
@@ -170,13 +183,20 @@ tr.row-partial { box-shadow: inset 3px 0 0 var(--accent); }
 tr.row-paid    { box-shadow: inset 3px 0 0 var(--green); }
 
 /* Scrollable table with sticky header (add .sticky to .table-wrap) */
-.table-wrap.sticky { max-height: 62vh; overflow-y: auto; }
+.table-wrap.sticky { overflow-y: auto; }
 .table-wrap.sticky thead th { position: sticky; top: 0; z-index: 2; }
 tbody td { padding: 10px 14px; color: var(--text); vertical-align: middle; }
 td.muted { color: var(--text3); }
 td.mono  { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size: 12px; }
 /* Second line of a cell: a detail of the value above it. */
 .cell-note { font-size: 12px; font-weight: 400; color: var(--text3); white-space: nowrap; }
+/* A row that opens something; the link in it is for the keyboard. */
+.row-link { cursor: pointer; }
+.main a:not(.btn) { color: var(--accent); text-decoration: none; }
+.main a:not(.btn):hover, .main a:not(.btn):focus-visible { text-decoration: underline; }
+/* History: long texts, read from the top of the row */
+.history td { vertical-align: top; }
+.history td:nth-child(n+5) { line-height: 1.5; }
 
 /* The buttons of a row stay in view when the table is wider than its place (a
    small window, larger text): the last column is pinned to the right edge.
@@ -196,6 +216,7 @@ td.mono  { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font
     pointer-events: none; opacity: 0;
     animation: pinned-edge linear both; animation-timeline: scroll(x);
   }
+  .history td:nth-child(n+5) { min-width: 170px; }
   /* The fee tables have many columns: closer together they fit a laptop screen. */
   .table-wrap.fees th, .table-wrap.fees td { padding-left: 7px; padding-right: 7px; }
   .table-wrap.fees tr > :first-child { padding-left: 12px; }
@@ -220,13 +241,18 @@ td.mono  { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font
   padding: 7px 14px; border-radius: var(--radius);
   font-family: inherit; font-size: 13px; font-weight: 500;
   cursor: pointer; border: none; transition: all .15s; white-space: nowrap;
+  text-decoration: none;
 }
-.btn-primary { background: #111827; color: #fff; }
-.btn-primary:hover { background: #374151; }
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:hover { background: var(--primary-dk); }
 .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border2); }
 .btn-secondary:hover { background: var(--bg); }
-.btn-danger  { background: var(--red); color: #fff; }
-.btn-danger:hover { background: #B91C1C; }
+/* Solid red only in the dialog that asks "are you sure". A button that leads to
+   that dialog is quiet: it must not stand out more than "✓ Плати" next to it. */
+.btn-danger  { background: #C81E1E; color: #fff; }
+.btn-danger:hover { background: #9B1C1C; }
+.btn-quiet-danger { background: var(--surface); color: var(--red); border: 1px solid var(--border2); }
+.btn-quiet-danger:hover { background: var(--red-lt); border-color: var(--red); }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-icon { padding: 5px 8px; }
 
@@ -245,7 +271,11 @@ td.mono  { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font
 .apt-item:hover  { background: var(--bg); }
 .apt-item.active { background: var(--accent-lt); }
 .apt-item.active .apt-num  { color: var(--accent); }
-.apt-item.active .apt-meta { color: var(--accent); opacity: .7; }
+.apt-item.active .apt-meta { color: var(--accent); }
+.apt-item.archived .apt-num { color: var(--text3); }
+.apt-item > :first-child { min-width: 0; }
+.apt-side { flex: none; margin-left: 10px; text-align: right; }
+.apt-owed { font-size: 12px; font-weight: 600; color: var(--red); }
 .apt-num  { font-size: 15px; font-weight: 600; }
 .apt-name { font-size: 12px; color: var(--text3); margin-top: 1px; }
 .apt-meta { font-size: 11px; color: var(--text4); }
@@ -266,6 +296,7 @@ input, select, textarea {
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
 textarea { resize: vertical; min-height: 70px; }
+::placeholder { color: var(--text4); opacity: 1; }
 .checkbox-row { display: flex; align-items: center; gap: 8px; }
 .checkbox-row input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
 
@@ -296,6 +327,9 @@ textarea { resize: vertical; min-height: 70px; }
   background: var(--surface); position: sticky; top: 0; z-index: 5;
 }
 .detail-title { font-size: 18px; font-weight: 600; }
+.detail-title .badge { margin-left: 4px; font-size: 12px; vertical-align: 2px; }
+.detail-owner { margin: 1px 0 2px; font-weight: 500; }
+.whole { display: inline-block; }     /* moves to a new line in one piece */
 
 /* Info grid */
 .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
@@ -309,11 +343,53 @@ textarea { resize: vertical; min-height: 70px; }
 
 /* ── Finance totals bar ──────────────────────────────────── */
 .totals-bar {
-  display: flex; gap: 24px; padding: 10px 14px;
+  display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 10px 14px;
   background: var(--surface2); border-top: 1px solid var(--border);
   font-size: 12px; color: var(--text3);
 }
 .totals-bar strong { color: var(--text); }
+
+/* ── Финанси ─────────────────────────────────────────────── */
+.fin-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+#finBody { padding: 14px 20px; }
+.fee-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
+.fee-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.tariff { margin-left: auto; }
+.cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* On a computer the page is exactly as tall as the window: the cards, the tabs
+   and the search box stay in place, the list of fees takes all the rest. */
+@media (min-width: 861px) {
+  .fin-scroll { container: finance / inline-size; }
+  #finBody { display: flex; flex-direction: column; height: 100%; min-height: 480px; padding: 12px 20px; }
+  #finBody > .kpi-grid { flex: none; gap: 10px; margin-bottom: 12px; }
+  #finBody .kpi-card { padding: 8px 14px; }
+  #finBody .kpi-label { margin-bottom: 2px; }
+  #finBody .kpi-value { font-size: 19px; }
+  #finBody > .card { display: flex; flex-direction: column; min-height: 0; }
+  #finBody .tabs { flex: none; }
+  #finBody .tab-content { padding: 12px 14px; }
+  #finBody .tab-content.active { min-height: 0; overflow-y: auto; }
+  #finBody #tab-fees.active { display: flex; flex-direction: column; overflow: hidden; }
+  #tab-fees > :not(.table-wrap) { flex: none; }
+  #tab-fees .table-wrap { min-height: 0; }
+  /* One line per apartment. When there is not enough room, the name is cut
+     first (it is shown in full on hover), so that no amount or button is. */
+  #tab-fees th { padding-top: 7px; padding-bottom: 7px; }
+  #tab-fees td { padding-top: 3px; padding-bottom: 3px; white-space: nowrap; }
+  #tab-fees .cell-note { display: inline; margin-left: 6px; }
+  #tab-fees .cell-name { width: 22%; min-width: 100px; max-width: 0; }
+  /* Much less room (a small window, larger text): the details move under their
+     value again, the names take a second line instead of being cut, and the
+     page scrolls rather than leave the list two or three rows high. */
+  @container finance (max-width: 1020px) {
+    #finBody { min-height: 590px; }
+    #tab-fees .cell-note { display: block; margin-left: 0; }
+    #tab-fees td:nth-child(2), #tab-fees td:nth-child(3) { white-space: normal; }
+    #tab-fees .cell-name { min-width: 130px; }
+    #tab-fees .cell-actions { min-width: 158px; white-space: normal !important; }
+  }
+}
 
 /* ── Search ──────────────────────────────────────────────── */
 .search-input {
@@ -334,8 +410,8 @@ textarea { resize: vertical; min-height: 70px; }
 .modal-overlay.open { display: flex; }
 .modal {
   background: var(--surface); border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg); width: 520px; max-width: 95vw;
-  max-height: 90vh; display: flex; flex-direction: column;
+  box-shadow: var(--shadow-lg); width: 520px; max-width: calc(95vw / var(--zoom, 1));
+  max-height: calc(90vh / var(--zoom, 1)); display: flex; flex-direction: column;
   animation: slideUp .2s ease;
 }
 @keyframes slideUp { from { opacity:0; transform: translateY(16px); } to { opacity:1; transform: none; } }
@@ -353,14 +429,14 @@ textarea { resize: vertical; min-height: 70px; }
 #toastContainer { position: fixed; bottom: 20px; right: 20px; z-index: 2000; display: flex; flex-direction: column; gap: 8px; }
 .toast {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; background: var(--text); color: #fff;
+  padding: 12px 16px; background: var(--text); color: var(--surface);
   border-radius: var(--radius); box-shadow: var(--shadow-md);
   font-size: 13px; font-weight: 500; min-width: 200px;
   animation: toastIn .2s ease;
 }
 @keyframes toastIn { from { opacity:0; transform: translateX(20px); } }
-.toast.success { background: var(--green); }
-.toast.error   { background: var(--red); }
+.toast.success { background: #047857; color: #fff; }
+.toast.error   { background: #B91C1C; color: #fff; }
 
 /* ── Chip status select ──────────────────────────────────── */
 .chip-status-select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; cursor: pointer; }
@@ -471,8 +547,12 @@ textarea { resize: vertical; min-height: 70px; }
   #page-apartments .page-actions .checkbox-row { order: 6; flex: 1 1 100%; }
   .page { overflow-wrap: break-word; }
   .search-input { flex: 1 1 100%; width: 100%; order: 5; }
-  .page > div > [style*="28px"] { padding: 12px !important; }
-  .page .table-wrap[style*="28px"] { margin: 12px !important; padding: 0 !important; }
+  .page > div > [style*="28px"], #finBody { padding: 12px !important; }
+  .fee-tools .search-input { order: 0; }
+  .fee-actions { width: 100%; margin-left: 0; }
+  .fee-actions .btn { flex: 1 1 auto; }
+  .tariff { margin-left: 0; }
+  .cell-name { overflow: visible; }
   .flex-between { flex-wrap: wrap; gap: 8px; }
   .card-header { padding: 12px; gap: 8px; }
   .card-body { padding: 12px; }
@@ -486,7 +566,6 @@ textarea { resize: vertical; min-height: 70px; }
   .btn { min-height: 44px; font-size: 14px; justify-content: center; }
   .btn-sm { min-height: 40px; padding: 6px 12px; font-size: 13px; }
   .btn-icon { min-width: 40px; }
-  a.btn { text-decoration: none; }
   input, select, textarea, .search-input, .period-select, .chip-status-select {
     font-size: 16px !important; min-height: 44px; max-width: 100%;
   }
@@ -533,6 +612,10 @@ textarea { resize: vertical; min-height: 70px; }
   }
   .table-wrap tbody td[data-label]:first-child { grid-column: 1 / -1; font-size: 16px; font-weight: 600; }
   .table-wrap tbody td[data-label]:first-child::before { display: none; }
+  .history tbody td:nth-child(n+5) { grid-column: 1 / -1; }
+  #dashBody .table-wrap { padding: 10px 10px 0; }
+  /* A finger needs more than the height of the text. */
+  .main a[href^="tel:"] { margin: 0 -8px; padding: 12px 8px; }
   .table-wrap tbody td.cell-empty { display: none; }
   .table-wrap tbody td[colspan] { grid-column: 1 / -1; text-align: center !important; }
   .table-wrap tbody td.cell-actions {
@@ -568,7 +651,7 @@ textarea { resize: vertical; min-height: 70px; }
   .report-item { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; }
   .report-name { overflow-wrap: anywhere; }
   .report-item .btn { flex: 1; }
-  .report-item .btn-danger { flex: 0 0 48px; }
+  .report-item .btn-quiet-danger { flex: 0 0 48px; }
 
   /* Dialogs slide up from the bottom */
   .modal-overlay { align-items: flex-end; }

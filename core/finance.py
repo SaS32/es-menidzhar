@@ -1,4 +1,5 @@
 from .database import get_connection, audit, NotFound, get_setting, set_setting
+from .formats import period_bg
 from .accounting import (
     calculate_apartment_fee,
     calculate_final_amount,
@@ -273,17 +274,30 @@ def delete_unpaid_fees(period, apt_id=None):
 
 
 def get_monthly_fees(period):
+    """The fees of a month. Besides the fee itself each row carries the
+    apartment's owner, unused advance, and everything it owes for all months
+    (apt_owed, apt_owed_months)."""
     conn = get_connection()
     rows = conn.execute("""
         SELECT mf.*, a.number AS apt_number,
                a.payment_method AS apt_payment_method,
+               (SELECT o.full_name FROM owners o
+                WHERE o.apt_id = mf.apt_id LIMIT 1) AS owner_name,
                COALESCE((
                    SELECT SUM(ap.remaining)
                    FROM advance_payments ap
                    WHERE ap.apt_id = mf.apt_id AND ap.remaining > 0
-               ), 0) AS credit_balance
+               ), 0) AS credit_balance,
+               COALESCE(debt.owed, 0)   AS apt_owed,
+               COALESCE(debt.months, 0) AS apt_owed_months
         FROM monthly_fees mf
         JOIN apartments a ON a.id = mf.apt_id
+        LEFT JOIN (
+            SELECT apt_id, COUNT(*) AS months,
+                   ROUND(SUM(final_amount - paid_amount), 2) AS owed
+            FROM monthly_fees WHERE final_amount - paid_amount > 0.005
+            GROUP BY apt_id
+        ) debt ON debt.apt_id = mf.apt_id
         WHERE mf.period = ?
         ORDER BY a.number NOT GLOB '[0-9]*', CAST(a.number AS INTEGER), a.number
     """, (period,)).fetchall()
@@ -372,7 +386,10 @@ def pay_fee(fee_id, amount, date, payment_method="bank"):
     • Anything above what is owed becomes advance credit for the apartment and
       is applied to its other unpaid months.
 
-    Returns {"applied": paid towards this fee, "advance": surplus kept as credit}.
+    Returns what happened to the money:
+        applied      paid towards this fee
+        others       other months it reached: [{"period", "amount", "status"}, …]
+        credit_left  unused advance the apartment has now
     """
     amount = round(float(amount), 2)
     if amount <= 0:
@@ -408,14 +425,16 @@ def pay_fee(fee_id, amount, date, payment_method="bank"):
     else:
         conn.close()
         record_advance_payment(fee["apt_id"], to_fee, date,
-                               f"Доплащане за {fee['period']}", payment_method)
+                               f"Доплащане за {period_bg(fee['period'])}", payment_method)
         apply_credit_to_fee(fee_id)
 
+    others = []
     if excess > EPSILON:
         record_advance_payment(fee["apt_id"], excess, date,
-                               f"Надплатено за {fee['period']}", payment_method)
-        apply_credits_for_apartment(fee["apt_id"])
-    return {"applied": to_fee, "advance": excess}
+                               f"Надплатено за {period_bg(fee['period'])}", payment_method)
+        others = apply_credits_by_month(fee["apt_id"])
+    return {"applied": to_fee, "others": others,
+            "credit_left": round(get_apt_credit_balance(fee["apt_id"]), 2)}
 
 
 # ── Advance payments ──────────────────────────────────────────
@@ -539,19 +558,30 @@ def apply_credit_to_fee(fee_id):
     return result["applied"]
 
 
-def apply_credits_for_apartment(apt_id):
-    """Apply all available credit for an apartment to its pending/partial fees (oldest period first)."""
+def apply_credits_by_month(apt_id):
+    """Apply all available credit for an apartment to its pending/partial fees
+    (oldest period first). Returns what each month got:
+    [{"period", "amount", "status" of the fee now}, …]."""
     conn = get_connection()
     pending = conn.execute("""
-        SELECT id FROM monthly_fees
+        SELECT id, period, ROUND(final_amount - paid_amount, 2) AS owed
+        FROM monthly_fees
         WHERE apt_id=? AND status IN ('pending','partial')
         ORDER BY period ASC
     """, (apt_id,)).fetchall()
     conn.close()
-    total = 0.0
+    reached = []
     for row in pending:
-        total += apply_credit_to_fee(row["id"])
-    return total
+        amount = apply_credit_to_fee(row["id"])
+        if amount > 0:
+            reached.append({"period": row["period"], "amount": amount,
+                            "status": "paid" if row["owed"] - amount <= EPSILON else "partial"})
+    return reached
+
+
+def apply_credits_for_apartment(apt_id):
+    """The same; returns only the total amount applied."""
+    return sum(m["amount"] for m in apply_credits_by_month(apt_id))
 
 
 def update_advance_payment(adv_id, amount, remaining, date, note, payment_method=None):
@@ -846,15 +876,19 @@ def get_dashboard_data():
     """, (period,)).fetchone()["t"]
 
     # All-time debtors: apartments owing anything on any period
-    debtors = conn.execute("""
-        SELECT a.number, COUNT(*) AS months,
+    debtors = [dict(r) for r in conn.execute("""
+        SELECT a.id AS apt_id, a.number, a.archived_at, COUNT(*) AS months,
+               (SELECT o.full_name FROM owners o WHERE o.apt_id = a.id LIMIT 1) AS owner_name,
+               (SELECT o.phone     FROM owners o WHERE o.apt_id = a.id LIMIT 1) AS owner_phone,
                ROUND(SUM(mf.final_amount - mf.paid_amount), 2) AS owed,
-               GROUP_CONCAT(mf.period, ', ') AS periods
+               GROUP_CONCAT(mf.period) AS periods
         FROM monthly_fees mf JOIN apartments a ON a.id = mf.apt_id
         WHERE mf.final_amount - mf.paid_amount > 0.005
         GROUP BY mf.apt_id
         ORDER BY owed DESC, a.number NOT GLOB '[0-9]*', CAST(a.number AS INTEGER), a.number
-    """).fetchall()
+    """)]
+    for d in debtors:       # GROUP_CONCAT promises no order
+        d["periods"] = sorted(d["periods"].split(","))
 
     advance_total = conn.execute("""
         SELECT COALESCE(SUM(remaining),0) AS t FROM advance_payments WHERE remaining > 0
@@ -877,7 +911,7 @@ def get_dashboard_data():
         "month_other_income": month_other_income,
         "month_expenses":     month_expenses,
         "total_owed":         total_owed,
-        "debtors":            [dict(d) for d in debtors],
+        "debtors":            debtors,
         "advance_total":      advance_total,
     }
 

@@ -1,1 +1,1 @@
-// Audit functions are defined in reports.js
+// The history page ("audit") is in reports.js

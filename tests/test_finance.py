@@ -12,7 +12,7 @@ def test_pay_fee_in_full(building):
     core.generate_monthly_fees("2026-01")
     fee = fee_of(a1, "2026-01")
     r = core.pay_fee(fee["id"], 23.0, "2026-01-10", "cash")
-    assert r == {"applied": 23.0, "advance": 0.0}
+    assert r == {"applied": 23.0, "others": [], "credit_left": 0.0}
     fee = fee_of(a1, "2026-01")
     assert (fee["status"], fee["paid_amount"], fee["paid_date"], fee["payment_method"]) == \
            ("paid", 23.0, "2026-01-10", "cash")
@@ -42,10 +42,54 @@ def test_overpayment_becomes_credit_for_later_months(building):
     core.generate_monthly_fees("2026-01")
     core.generate_monthly_fees("2026-02")
     r = core.pay_fee(fee_of(a1, "2026-01")["id"], 50.0, "2026-01-10", "bank")
-    assert r == {"applied": 23.0, "advance": 27.0}
+    # What the user is told: 23 more went to February, only 4 are left over.
+    assert r == {"applied": 23.0, "credit_left": 4.0,
+                 "others": [{"period": "2026-02", "amount": 23.0, "status": "paid"}]}
     assert fee_of(a1, "2026-02")["status"] == "paid"            # 23 of the 27
     assert core.get_apt_credit_balance(a1) == 4.0
     assert core.get_balances()["bank"] == 50.0                  # counted once
+
+
+def test_paying_the_whole_debt_on_one_month(building):
+    """The month's table and the payment dialog show what the apartment owes in
+    all; paid on any one month, that sum closes them all and leaves nothing."""
+    a1, a2 = building
+    for p in ("2026-01", "2026-02", "2026-03"):
+        core.generate_monthly_fees(p)
+    core.pay_fee(fee_of(a1, "2026-02")["id"], 3.0, "2026-02-05", "cash")
+    fee = fee_of(a1, "2026-03")
+    assert (fee["apt_owed"], fee["apt_owed_months"]) == (66.0, 3)
+    assert {a["id"]: a["owed"] for a in core.get_all_apartments()} == {a1: 66.0, a2: 45.0}
+
+    r = core.pay_fee(fee["id"], 66.0, "2026-03-10", "bank")
+    assert r["applied"] == 23.0 and r["credit_left"] == 0.0
+    assert r["others"] == [{"period": "2026-01", "amount": 23.0, "status": "paid"},
+                           {"period": "2026-02", "amount": 20.0, "status": "paid"}]
+    fee = fee_of(a1, "2026-03")
+    assert (fee["apt_owed"], fee["apt_owed_months"]) == (0, 0)
+    assert core.get_all_apartments()[0]["owed"] == 0
+
+
+def test_a_surplus_that_covers_only_part_of_a_month(building):
+    a1, _ = building
+    core.generate_monthly_fees("2026-01")
+    core.generate_monthly_fees("2026-02")
+    r = core.pay_fee(fee_of(a1, "2026-01")["id"], 30.0, "2026-01-10", "bank")
+    assert r["others"] == [{"period": "2026-02", "amount": 7.0, "status": "partial"}]
+    assert r["credit_left"] == 0.0
+
+
+def test_debtors_can_be_found_and_called(building):
+    a1, a2 = building
+    core.save_owner(a1, "Мария Петрова", "", "0888 111 222", "", "", "")
+    core.generate_monthly_fees("2026-02")
+    core.generate_monthly_fees("2025-12")       # generated later, listed first
+    core.pay_fee(fee_of(a2, "2026-02")["id"], 15.0, "2026-02-10")
+    first, second = core.get_dashboard_data()["debtors"]
+    assert (first["apt_id"], first["owner_name"], first["owner_phone"]) == \
+           (a1, "Мария Петрова", "0888 111 222")
+    assert (first["periods"], first["months"], first["owed"]) == (["2025-12", "2026-02"], 2, 46.0)
+    assert (second["apt_id"], second["owner_name"], second["periods"]) == (a2, None, ["2025-12"])
 
 
 def test_pay_fee_rejects_nonsense(building):

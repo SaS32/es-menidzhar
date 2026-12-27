@@ -26,21 +26,19 @@ function switchPage(name, push = true) {
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   document.getElementById("page-" + name).classList.add("active");
 
-  // Init once; the dashboard reloads on every visit so its numbers stay fresh,
-  // and so does the open apartment — its fees may have been paid in Финанси
+  // Built once. The pages with amounts load them again on every visit: a fee
+  // paid on one of them must not still be owed on another.
   if (!_initialized.has(name)) {
     PAGE_INITS[name]();
     _initialized.add(name);
   } else if (name === "dashboard") {
     loadDashboard();
-  } else if (name === "apartments" && _selectedAptId) {
-    loadAptDetail(_selectedAptId);
+  } else if (name === "finance") {
+    loadFinancePage();
+  } else if (name === "apartments") {
+    loadApartments();
+    if (_selectedAptId) loadAptDetail(_selectedAptId);
   }
-}
-
-// Data of another page was changed from here — rebuild it on the next visit.
-function markPageStale(name) {
-  _initialized.delete(name);
 }
 
 function refreshPage() {
@@ -88,7 +86,7 @@ window.addEventListener("popstate", e => {
   const modalOpen = document.getElementById("modalOverlay").classList.contains("open");
   if (confirmNo || modalOpen) {
     if (confirmNo) confirmNo.click();
-    else if (!_modalDirty) closeModal();
+    else dismissModal();
     history.pushState(_screen, "");
     return;
   }
@@ -130,9 +128,8 @@ document.querySelectorAll(".nav-btn[data-page]").forEach(btn => {
   btn.addEventListener("click", () => switchPage(btn.dataset.page));
 });
 
-// Keyboard shortcut: Escape closes modal
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") closeModal();
+  if (e.key === "Escape") dismissModal();
 });
 
 // ── Theme ─────────────────────────────────────────────────────
@@ -157,7 +154,7 @@ const ZOOM_STEPS = [1, 1.15, 1.3];
 
 function applyZoom(z) {
   document.body.style.zoom = z;
-  // 100dvh is not affected by zoom — the phone layout divides by this.
+  // vh units are not affected by zoom — app.css divides them by this.
   document.documentElement.style.setProperty("--zoom", z);
   const btn = document.getElementById("zoomToggle");
   if (btn) btn.textContent = `Aa · ${Math.round(z * 100)}%`;

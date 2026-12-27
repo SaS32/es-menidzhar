@@ -1,4 +1,5 @@
 # The HTTP layer: guards, validation, exports, PDFs.
+from datetime import datetime, timezone
 from urllib.parse import unquote
 
 import core
@@ -72,6 +73,55 @@ def test_transaction_date_is_validated_and_sets_the_period(client):
     assert len(rows) == 1 and rows[0]["period"] == "2026-11"
 
 
+def test_amounts_are_read_as_typed_or_refused(client):
+    """"1 250,00" used to be booked as 1 € — silently."""
+    def add(amount):
+        return client.post("/api/finance/transactions",
+                           json={"type": "expense", "amount": amount, "date": "2026-11-13"})
+    for typed in ("1 250,00", "1\u00a0250,00", "1.250,00", "1250", 1250, "1250,00 €"):
+        assert add(typed).get_json()["amount"] == 1250.0, typed
+    rows = client.get("/api/finance/transactions?period=2026-11").get_json()
+    assert [t["amount"] for t in rows] == [1250.0] * 6
+
+    for typed in ("1.250", "12,5O", "12 50", "сто", "", "  ", "nan", "inf", True, "0", "-5"):
+        r = add(typed)
+        assert r.status_code == 400 and "Сума" in r.get_json()["error"], typed
+    assert "1250 или 1,25" in add("1.250").get_json()["error"]
+    assert len(client.get("/api/finance/transactions?period=2026-11").get_json()) == 6
+
+
+def test_every_money_field_refuses_an_unclear_amount(client, building):
+    a1, _ = building
+    core.generate_monthly_fees("2026-01")
+    fid = fee_of(a1, "2026-01")["id"]
+    adv = core.record_advance_payment(a1, 5.0, "2026-01-05")
+    day = "2026-01-10"
+    tariff = {"valid_from": "2026-01", "fixed_fee": 1, "per_resident_fee": 1,
+              "dog_fee": 1, "elevator_fee": 1}
+    fields = [
+        ("post", f"/api/finance/fees/{fid}/pay", {"amount": 1, "date": day}, ["amount"]),
+        ("put", f"/api/finance/fees/{fid}", {"adjustment": 0}, ["adjustment"]),
+        ("post", "/api/finance/advance-payments",
+         {"apt_id": a1, "amount": 1, "date": day}, ["amount"]),
+        ("put", f"/api/finance/advance-payments/{adv}",
+         {"amount": 5, "remaining": 5, "date": day}, ["amount", "remaining"]),
+        ("post", "/api/finance/transactions",
+         {"type": "income", "amount": 1, "date": day}, ["amount"]),
+        ("post", "/api/finance/transfers",
+         {"amount": 1, "date": day, "direction": "bank_to_cash"}, ["amount"]),
+        ("post", "/api/finance/opening-balances", {"cash": 0, "bank": 0}, ["cash", "bank"]),
+        ("post", "/api/finance/fee-settings", tariff,
+         ["fixed_fee", "per_resident_fee", "dog_fee", "elevator_fee"]),
+    ]
+    before = client.get("/api/audit").get_json()["total"]
+    for method, url, data, names in fields:
+        for name in names:
+            for typed in ("1.250", "12,5O"):
+                r = getattr(client, method)(url, json={**data, name: typed})
+                assert r.status_code == 400, (url, name, typed)
+    assert client.get("/api/audit").get_json()["total"] == before      # nothing was saved
+
+
 def test_pay_and_documents(client, building):
     a1, _ = building
     core.generate_monthly_fees("2026-01")
@@ -112,7 +162,8 @@ def test_pay_from_the_apartment_detail(client, building):
     # 30 for a fee of 23 → January is closed, 7 go towards February.
     r = client.post(f"/api/finance/fees/{jan['id']}/pay",
                     json={"amount": 30, "date": "2026-02-10", "payment_method": "cash"})
-    assert (r.get_json()["applied"], r.get_json()["advance"]) == (23.0, 7.0)
+    assert r.get_json()["applied"] == 23.0
+    assert r.get_json()["others"] == [{"period": "2026-02", "amount": 7.0, "status": "partial"}]
     after = rows()
     assert (after["2026-01"]["status"], after["2026-01"]["owed"]) == ("paid", 0.0)
     assert (after["2026-02"]["status"], after["2026-02"]["owed"]) == ("partial", 16.0)
@@ -276,6 +327,105 @@ def test_backups_api(client):
     assert client.get(f"/api/backups/{name}/download").status_code == 200
     assert client.get("/api/backups/..%2Fetazna.db/download").status_code == 404
     assert client.post(f"/api/backups/{name}/restore").status_code == 200
+
+
+# ── History ───────────────────────────────────────────────────
+
+def test_history_shows_local_time(client):
+    """Stored in UTC; it was shown as stored — two or three hours behind."""
+    core.create_apartment("1", 1, 50, 3.0, 0, "")
+    conn = core.get_connection()
+    conn.execute("UPDATE audit_log SET changed_at='2026-07-01 21:30:00'")
+    conn.commit()
+    conn.close()
+    utc = datetime(2026, 7, 1, 21, 30, tzinfo=timezone.utc)
+    row = client.get("/api/audit").get_json()["rows"][0]
+    assert row["when"] == utc.astimezone().strftime("%d.%m.%Y %H:%M")
+
+
+def test_history_is_newest_first_within_a_second(client):
+    for n in ("1", "2", "3"):
+        core.create_apartment(n, 1, 50, 3.0, 0, "")
+    rows = client.get("/api/audit").get_json()["rows"]
+    assert [r["subject"] for r in rows] == ["Ап. № 3", "Ап. № 2", "Ап. № 1"]
+
+
+def test_history_is_readable(client, building):
+    a1, _ = building
+    core.save_owner(a1, "Мария Петрова", "7505051234", "0888 111 222", "", "", "")
+    core.save_owner(a1, "Мария Петрова", "7505051234", "0877 333 444", "", "", "")
+    core.generate_monthly_fees("2026-12")
+    core.pay_fee(fee_of(a1, "2026-12")["id"], 23.5, "2026-12-27", "cash")
+    cat = core.get_categories("expense")[0]
+    fid = core.add_transaction("expense", 12500.0, "2026-12-01", cat["id"], "Ремонт")
+    core.delete_transaction(fid)
+    core.add_cash_transfer("2026-12-05", 40, "bank_to_cash")
+    core.delete_category(cat["id"])
+    rows = client.get("/api/audit").get_json()["rows"]
+
+    def last(section, action):
+        r = next(r for r in rows if (r["section"], r["action_label"]) == (section, action))
+        return r["subject"], r["before"], r["after"]
+
+    subject, before, after = last("Месечни такси", "Плащане")
+    assert subject == "Ап. № 1, Декември 2026"
+    assert "платено: 0,00 €" in before and "статус: очаква" in before
+    assert after == "сума: 23,00 € · дата: 27.12.2026 · плащане: в брой · статус: платено"
+    assert last("Месечни такси", "Генериране") == ("Декември 2026", "", "брой: 2")
+    assert last("Собственици", "Промяна")[1] == \
+        "име: Мария Петрова · ЕГН: *** · телефон: 0888 111 222"
+    assert last("Финанси", "Добавяне")[2] == \
+        "тип: разход · сума: 12\u00a0500,00 € · дата: 01.12.2026 · плащане: по банка"
+    assert last("Финанси", "Изтриване")[0] == f"Разход — {cat['name']}"
+    assert last("Каса ↔ банка", "Добавяне")[0] == "Банка → каса"
+    assert last("Категории", "Изтриване") == (cat["name"], "", "")
+    # Nothing of the technical form is left.
+    shown = " ".join(r["subject"] + r["before"] + r["after"] for r in rows)
+    for raw in ("=", "{", "None", "2026-12", "expense", "cash", "pending"):
+        assert raw not in shown, raw
+
+
+def test_history_survives_any_old_note(client):
+    for old, new in (("{'id': 1, 'broken", "x=1"), ("amount=abc,date=", "свободен текст"),
+                     (None, None), ("{'amount': None}", "apt_id=x,name=Иван"), ("[1]", "a,b=c")):
+        core.database.audit("нещо_друго", 5, "OTHER", old_value=old, new_value=new)
+        core.database.audit("monthly_fees", 5, "PAYMENT", old_value=old, new_value=new)
+    r = client.get("/api/audit")
+    assert r.status_code == 200 and r.get_json()["total"] == 10
+
+
+def test_history_reads_every_kind_of_value(client):
+    """The quick reader and Python's own must agree, whatever was typed."""
+    from core.audit import _read_note
+    for row in ({"id": 1, "number": "12А", "area_m2": 65.5, "notes": None, "floor": -1},
+                {"notes": "д'Артанян", "number": "1"}, {"notes": 'той каза "да"', "floor": 0},
+                {"notes": "ред 1\nред 2", "number": "\\"}, {"notes": "', 'floor': 5", "floor": 2},
+                {"notes": "", "area_m2": 1e-07}, {"notes": "None"}, {}):
+        assert _read_note(str(row)) == row
+
+
+def test_history_search_looks_at_what_is_shown(client, building):
+    a1, _ = building
+    core.generate_monthly_fees("2026-12")
+    core.pay_fee(fee_of(a1, "2026-12")["id"], 23.9, "2025-11-28", "cash")
+    core.add_transaction("expense", 1250.5, "2026-12-01", None, "")
+    # 600 newer rows: more than the page shows. The search must see past them.
+    conn = core.get_connection()
+    conn.executemany("INSERT INTO audit_log (table_name, action, new_value) VALUES (?,?,?)",
+                     [("settings", "UPDATE", f"cash={i}.0,bank=0.0") for i in range(600)])
+    conn.commit()
+    conn.close()
+
+    def find(q, **more):
+        return client.get("/api/audit", query_string={"q": q, **more}).get_json()
+    everything = find("")
+    assert len(everything["rows"]) == 500 and everything["total"] > 600
+    assert [r["section"] for r in find("Финанси")["rows"]] == ["Финанси"]
+    assert find("1250,50")["total"] == find("1250.50")["total"] == 1
+    assert find("ап. № 1 декември плащане")["total"] == 1
+    assert find("28.11.2025 в брой")["total"] == 1
+    assert find("плащане", table="finances")["total"] == 1
+    assert find("няма такова нещо") == {**everything, "rows": [], "total": 0}
 
 
 def test_ping_identifies_the_program(client):

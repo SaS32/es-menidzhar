@@ -19,7 +19,12 @@ def get_all_apartments(include_archived=False):
         SELECT a.*,
                o.full_name  AS owner_name,
                o.phone      AS owner_phone,
-               COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS residents_count
+               COUNT(DISTINCT r.id) FILTER (WHERE r.active=1) AS residents_count,
+               COALESCE((
+                   SELECT ROUND(SUM(mf.final_amount - mf.paid_amount), 2)
+                   FROM monthly_fees mf
+                   WHERE mf.apt_id = a.id AND mf.final_amount - mf.paid_amount > 0.005
+               ), 0) AS owed
         FROM apartments a
         LEFT JOIN owners   o ON o.apt_id = a.id
         LEFT JOIN residents r ON r.apt_id = a.id

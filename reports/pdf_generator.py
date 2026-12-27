@@ -15,6 +15,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
 import core
 from core.accounting import summarise_fees
+from core.formats import MONTH_BG, date_bg, period_bg
 
 # ── Font registration ──────────────────────────────────────────────────────────
 #
@@ -64,11 +65,6 @@ def _register_fonts():
     return "Helvetica", "Helvetica-Bold"
 
 FONT_REG, FONT_BOLD = _register_fonts()
-
-MONTH_BG = [
-    "", "Януари", "Февруари", "Март", "Април", "Май", "Юни",
-    "Юли", "Август", "Септември", "Октомври", "Ноември", "Декември",
-]
 
 # Page content width: A4 (21cm) − 2×2cm margins = 17cm
 _W   = 17 * cm
@@ -889,9 +885,9 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         summary["fees"],
         [_W*0.22, _W*0.20, _W*0.28, _W*0.30],
         lambda f: [
-            _p(f["date"] or "—", size=9, align=TA_CENTER),
+            _p(_date_bg(f["date"]), size=9, align=TA_CENTER),
             _p(f"№ {f['apt_number']}", size=9, align=TA_CENTER),
-            _p(f["period"] or "—", size=9, align=TA_CENTER),
+            _p(_period_bg(f["period"]), size=9, align=TA_CENTER),
             _p(_fmt(f["amount"]), size=9, align=TA_RIGHT),
         ],
         summary["fee_total"], 3,
@@ -903,7 +899,7 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         summary["advances"],
         [_W*0.18, _W*0.17, _W*0.40, _W*0.25],
         lambda a: [
-            _p(a["date"] or "—", size=9, align=TA_CENTER),
+            _p(_date_bg(a["date"]), size=9, align=TA_CENTER),
             _p(f"№ {a['apt_number']}", size=9, align=TA_CENTER),
             _p(a["note"] or "—", size=9),
             _p(_fmt(a["amount"]), size=9, align=TA_RIGHT),
@@ -917,7 +913,7 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         summary["income"],
         [_W*0.20, _W*0.55, _W*0.25],
         lambda t: [
-            _p(t["date"] or "—", size=9, align=TA_CENTER),
+            _p(_date_bg(t["date"]), size=9, align=TA_CENTER),
             _p(t["description"] or "—", size=9),
             _p(_fmt(t["amount"]), size=9, align=TA_RIGHT),
         ],
@@ -930,7 +926,7 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         summary["expenses"],
         [_W*0.17, _W*0.28, _W*0.30, _W*0.25],
         lambda e: [
-            _p(e["date"] or "—", size=9, align=TA_CENTER),
+            _p(_date_bg(e["date"]), size=9, align=TA_CENTER),
             _p(e["category"], size=9),
             _p(e["description"] or "—", size=9),
             _p(_fmt(e["amount"]), size=9, align=TA_RIGHT),
@@ -944,7 +940,7 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         summary["transfers"],
         [_W*0.17, _W*0.28, _W*0.30, _W*0.25],
         lambda t: [
-            _p(t["date"] or "—", size=9, align=TA_CENTER),
+            _p(_date_bg(t["date"]), size=9, align=TA_CENTER),
             _p("Банка → Каса" if t["direction"] == "bank_to_cash" else "Каса → Банка", size=9),
             _p(t["note"] or "—", size=9),
             # Signed from the safe's point of view: + goes in, − goes out
@@ -995,19 +991,11 @@ _PM_BG = {"cash": "в брой", "bank": "по банка"}
 
 
 def _period_bg(period):
-    try:
-        y, m = period.split("-")
-        return f"{MONTH_BG[int(m)]} {y}"
-    except (ValueError, IndexError):
-        return period or "—"
+    return period_bg(period) or "—"
 
 
 def _date_bg(iso):
-    """YYYY-MM-DD → DD.MM.YYYY (anything else is returned as is)."""
-    try:
-        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d.%m.%Y")
-    except (TypeError, ValueError):
-        return iso or "—"
+    return date_bg(iso) or "—"
 
 
 def _output_dir(output_dir):

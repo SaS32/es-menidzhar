@@ -92,31 +92,39 @@ def req_text(d, key, label=None):
     return v
 
 
-def _to_num(value, key, label):
+# The page sends numbers as the person typed them ("1 250,00"): they are read
+# here, in one place, and a text that is not clearly a number is refused.
+# money=True for amounts — there "1.250" is refused too, it has two readings.
+
+def _to_num(value, key, label, money=False):
     try:
-        return float(str(value).replace(",", "."))
-    except (TypeError, ValueError):
-        raise BadRequest(f"Полето „{_label(key, label)}“ трябва да е число")
+        return core.parse_number(value, money=money)
+    except ValueError as e:
+        raise BadRequest(f"Полето „{_label(key, label)}“ {e}")
 
 
-def req_num(d, key, label=None):
+def _blank(v):
+    return v is None or str(v).strip() == ""
+
+
+def req_num(d, key, label=None, money=False):
     """Required numeric field."""
     v = d.get(key)
-    if v is None or v == "":
+    if _blank(v):
         raise BadRequest(f"Полето „{_label(key, label)}“ е задължително")
-    return _to_num(v, key, label)
+    return _to_num(v, key, label, money)
 
 
 def req_int(d, key, label=None):
     return int(req_num(d, key, label))
 
 
-def opt_num(d, key, default=None, label=None):
+def opt_num(d, key, default=None, label=None, money=False):
     """Optional numeric field — empty stays `default` instead of crashing."""
     v = d.get(key)
-    if v is None or v == "":
+    if _blank(v):
         return default
-    return _to_num(v, key, label)
+    return _to_num(v, key, label, money)
 
 
 def opt_int(d, key, default=None, label=None):
@@ -172,7 +180,8 @@ def req_date(d, key, label=None):
 
 
 def req_positive(d, key, label=None):
-    v = req_num(d, key, label)
+    """Required amount of money above zero, in whole cents."""
+    v = req_num(d, key, label, money=True)
     if v <= 0:
         raise BadRequest(f"Полето „{_label(key, label)}“ трябва да е положително число")
     return round(v, 2)
@@ -409,10 +418,10 @@ def api_save_fee_settings():
         return jsonify({"ok": False,
                         "error": "valid_from трябва да е във формат ГГГГ-ММ"}), 400
     core.save_fee_settings(d["valid_from"],
-                           req_num(d, "fixed_fee", "Фиксирана такса"),
-                           req_num(d, "per_resident_fee", "Такса на живущ"),
-                           req_num(d, "dog_fee", "Такса куче"),
-                           opt_num(d, "elevator_fee", 0, "Такса асансьор"))
+                           req_num(d, "fixed_fee", "Фиксирана такса", money=True),
+                           req_num(d, "per_resident_fee", "Такса на живущ", money=True),
+                           req_num(d, "dog_fee", "Добавка куче", money=True),
+                           opt_num(d, "elevator_fee", 0, "Такса асансьор", money=True))
     return jsonify({"ok": True})
 
 @app.route("/api/finance/fees/<period>")
@@ -461,7 +470,7 @@ def api_generate_fees(period):
 @app.route("/api/finance/fees/<int:fee_id>", methods=["PUT"])
 def api_update_fee(fee_id):
     d = body()
-    core.update_monthly_fee(fee_id, opt_num(d, "adjustment", 0, "Корекция"),
+    core.update_monthly_fee(fee_id, opt_num(d, "adjustment", 0, "Корекция", money=True),
                             opt_text(d, "adjustment_note"),
                             one_of(d, "status", ("pending", "partial", "paid"),
                                    "Статус", required=False, default="pending"),
@@ -501,15 +510,16 @@ def api_record_advance_payment():
                required=False, default="bank")
     )
     # Auto-apply to any pending obligations for this apartment
-    core.apply_credits_for_apartment(apt_id)
-    return jsonify({"id": new_id})
+    others = core.apply_credits_by_month(apt_id)
+    return jsonify({"id": new_id, "others": others,
+                    "credit_left": round(core.get_apt_credit_balance(apt_id), 2)})
 
 @app.route("/api/finance/advance-payments/<int:adv_id>", methods=["PUT"])
 def api_update_advance_payment(adv_id):
     d = body()
     core.update_advance_payment(
-        adv_id, req_num(d, "amount", "Сума"),
-        req_num(d, "remaining", "Остатък"),
+        adv_id, req_num(d, "amount", "Сума", money=True),
+        req_num(d, "remaining", "Остатък", money=True),
         req_date(d, "date", "Дата"), opt_text(d, "note"),
         one_of(d, "payment_method", ("bank", "cash"), "Начин на плащане",
                required=False, default=None)
@@ -543,8 +553,9 @@ def api_transactions():
 @app.route("/api/finance/transactions", methods=["POST"])
 def api_add_transaction():
     d = body()
+    amount = req_positive(d, "amount", "Сума")
     fid = core.add_transaction(one_of(d, "type", ("income", "expense"), "Тип"),
-                               req_positive(d, "amount", "Сума"),
+                               amount,
                                req_date(d, "date", "Дата"),
                                opt_int(d, "category_id", None, "Категория"),
                                opt_text(d, "description"),
@@ -553,19 +564,20 @@ def api_add_transaction():
                                one_of(d, "payment_method", ("bank", "cash"),
                                       "Начин на плащане", required=False,
                                       default="bank"))
-    return jsonify({"id": fid})
+    return jsonify({"id": fid, "amount": amount})      # as it was understood
 
 @app.route("/api/finance/transactions/<int:fid>", methods=["PUT"])
 def api_update_transaction(fid):
     d = body()
-    core.update_transaction(fid, req_positive(d, "amount", "Сума"),
+    amount = req_positive(d, "amount", "Сума")
+    core.update_transaction(fid, amount,
                             req_date(d, "date", "Дата"),
                             opt_int(d, "category_id", None, "Категория"),
                             opt_text(d, "description"),
                             one_of(d, "payment_method", ("bank", "cash"),
                                    "Начин на плащане", required=False,
                                    default="bank"))
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "amount": amount})
 
 @app.route("/api/finance/transactions/<int:fid>", methods=["DELETE"])
 def api_delete_transaction(fid):
@@ -586,9 +598,7 @@ def api_transfers():
 @app.route("/api/finance/transfers", methods=["POST"])
 def api_add_transfer():
     d = body()
-    amount = req_num(d, "amount", "Сума")
-    if amount <= 0:
-        raise BadRequest("Сумата трябва да е положителна")
+    amount = req_positive(d, "amount", "Сума")
     try:
         tid = core.add_cash_transfer(
             req_date(d, "date", "Дата"),
@@ -621,8 +631,8 @@ def api_balances():
 @app.route("/api/finance/opening-balances", methods=["POST"])
 def api_set_opening_balances():
     d = body()
-    core.set_opening_balances(opt_num(d, "cash", 0, "Каса"),
-                              opt_num(d, "bank", 0, "Банка"))
+    core.set_opening_balances(opt_num(d, "cash", 0, "В касата", money=True),
+                              opt_num(d, "bank", 0, "В банката", money=True))
     return jsonify({"ok": True})
 
 
@@ -779,9 +789,10 @@ def api_backup_restore(name):
 # ── Audit API ─────────────────────────────────────────────────
 @app.route("/api/audit")
 def api_audit():
-    table = request.args.get("table") or None
-    rows = core.get_audit_log(table_name=table, limit=500)
-    return jsonify([dict(r) for r in rows])
+    """The history as text; ?q= searches the whole of it, not only this page."""
+    history = core.get_history(request.args.get("table") or None,
+                               request.args.get("q", ""), limit=500)
+    return jsonify({**history, "sections": core.HISTORY_SECTIONS})
 
 # ── Reports API ───────────────────────────────────────────────
 @app.route("/api/reports/generate/<period>", methods=["POST"])

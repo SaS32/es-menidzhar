@@ -53,11 +53,11 @@ async function loadBackups() {
     return `
     <tr>
       <td class="mono">${esc(f.name)}</td>
-      <td class="muted">${esc(f.modified)}</td>
+      <td class="muted">${esc(fmtDate(f.modified))}</td>
       <td class="muted">${_bkSize(f.size)}</td>
       <td style="white-space:nowrap">
         <a class="btn btn-secondary btn-sm" href="/api/backups/${enc}/download" title="Запази копието на друго място">⬇ Изтегли</a>
-        <button class="btn btn-danger btn-sm" data-name="${escAttr(f.name)}" onclick="restoreBackup(this.dataset.name)">↺ Възстанови</button>
+        <button class="btn btn-quiet-danger btn-sm" data-name="${escAttr(f.name)}" onclick="restoreBackup(this.dataset.name)">↺ Възстанови</button>
       </td>
     </tr>`;
   }).join("");
