@@ -81,9 +81,11 @@ function openModal(title, bodyHTML, onSave) {
   body.oninput = () => { _modalDirty = true; };
 
   const overlay = document.getElementById("modalOverlay");
+  const modal = document.getElementById("modal");
+  if (!overlay.classList.contains("open")) _modalOpener = document.activeElement;
   overlay.classList.add("open");
-  document.getElementById("modal").setAttribute("role", "dialog");
-  document.getElementById("modal").setAttribute("aria-modal", "true");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
 
   // Start typing straight away: focus the first field (or the first one
   // marked data-autofocus), and select its content so it can be overwritten.
@@ -94,10 +96,42 @@ function openModal(title, bodyHTML, onSave) {
   if (first && (!isMobile() || first.hasAttribute("data-autofocus"))) {
     first.focus();
     if (first.select && first.type !== "date" && first.type !== "month") first.select();
+  } else {
+    modal.focus();
   }
 }
 
 let _modalDirty = false;
+let _modalOpener = null;   // what had the focus before the dialog; gets it back
+
+// ── Keyboard in dialogs ───────────────────────────────────────
+// The dialog on top keeps the keyboard: Tab used to walk on into the page
+// behind it, where Enter pressed buttons nobody was looking at.
+function topDialog() {
+  return [...document.querySelectorAll(".modal-overlay.open .modal")].pop();
+}
+
+function tabStops(dialog) {
+  return [...dialog.querySelectorAll("a[href], button, input, select, textarea")]
+    .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+}
+
+// From the last button on to the first one, and back with Shift.
+document.addEventListener("keydown", e => {
+  const dialog = e.key === "Tab" && !e.ctrlKey && !e.altKey && topDialog();
+  if (!dialog) return;
+  const stops = tabStops(dialog), first = stops[0], last = stops[stops.length - 1];
+  if (document.activeElement !== (e.shiftKey ? first : last)) return;
+  e.preventDefault();
+  (e.shiftKey ? last : first).focus();
+});
+
+// Focus that lands behind the dialog some other way is brought back into it.
+document.addEventListener("focusin", e => {
+  const dialog = topDialog();
+  if (!dialog || dialog.contains(e.target)) return;
+  (dialog.contains(e.relatedTarget) ? e.relatedTarget : tabStops(dialog)[0]).focus();
+});
 
 // ── Confirm dialog (replaces native confirm) ──────────────────
 // Usage: if (!await confirmDialog("Изтриване на записа?")) return;
@@ -105,6 +139,7 @@ let _modalDirty = false;
 // "Отказ", Escape and a click outside always resolve to false — do nothing.
 function confirmDialog(message, opts = {}) {
   return new Promise(resolve => {
+    const opener = document.activeElement;
     const ov = document.createElement("div");
     ov.className = "modal-overlay open";
     ov.innerHTML = `
@@ -122,6 +157,7 @@ function confirmDialog(message, opts = {}) {
     const done = v => {
       document.removeEventListener("keydown", onKey, true);
       ov.remove();
+      if (opener) opener.focus({ preventScroll: true });
       resolve(v);
     };
     document.addEventListener("keydown", onKey, true);
@@ -139,6 +175,8 @@ function confirmDialog(message, opts = {}) {
 function closeModal() {
   document.getElementById("modalOverlay").classList.remove("open");
   _modalDirty = false;
+  if (_modalOpener) _modalOpener.focus({ preventScroll: true });
+  _modalOpener = null;
 }
 
 // Escape or a click on the dark backdrop — easy to do by accident, so what was

@@ -123,6 +123,40 @@ def test_every_money_field_refuses_an_unclear_amount(client, building):
     assert client.get("/api/audit").get_json()["total"] == before      # nothing was saved
 
 
+def test_a_negative_number_cannot_lower_the_fees(client, building):
+    """A tariff of -3 or -2 dogs took money off every fee, without a word."""
+    a1, _ = building
+    apt = {"number": "1", "floor": -1, "area_m2": 80, "ideal_parts": 5, "has_dog": 1}
+    tariff = {"valid_from": "2026-01", "fixed_fee": 10, "per_resident_fee": 5,
+              "dog_fee": 3, "elevator_fee": 0}
+    for method, url, data, fields in (
+            ("post", "/api/finance/fee-settings", tariff,
+             {"fixed_fee": "Фиксирана такса", "per_resident_fee": "Такса на живущ",
+              "dog_fee": "Добавка куче", "elevator_fee": "Такса асансьор"}),
+            ("put", f"/api/apartments/{a1}", apt,
+             {"has_dog": "Кучета", "area_m2": "Кв. м", "ideal_parts": "Ид. части"}),
+            ("post", "/api/apartments", {**apt, "number": "3"},
+             {"has_dog": "Кучета", "area_m2": "Кв. м", "ideal_parts": "Ид. части"})):
+        assert getattr(client, method)(url, json=data).status_code == 200     # zero and a basement are fine
+        before = client.get("/api/audit").get_json()["total"]
+        for field, label in fields.items():
+            r = getattr(client, method)(url, json={**data, "number": "4", field: "-2"})
+            assert r.status_code == 400, (url, field)
+            assert r.get_json()["error"] == f"Полето „{label}“ не може да е отрицателно число"
+        assert client.get("/api/audit").get_json()["total"] == before          # nothing was saved
+    r = client.post("/api/apartments/import", json={"rows": [{"number": "5"}, {"number": "6", "area_m2": -5}]})
+    assert r.status_code == 400 and "Кв. м (ред 2)" in r.get_json()["error"]
+    assert [a["number"] for a in client.get("/api/apartments").get_json()] == ["1", "2", "3"]
+
+    # A discount and an account in the red are real, and stay possible.
+    core.generate_monthly_fees("2026-01")
+    fee = fee_of(a1, "2026-01")
+    assert client.put(f"/api/finance/fees/{fee['id']}",
+                      json={"adjustment": "-2", "adjustment_note": "отстъпка", "status": "pending"}).status_code == 200
+    assert fee_of(a1, "2026-01")["final_amount"] == fee["calculated_amount"] - 2
+    assert client.post("/api/finance/opening-balances", json={"cash": 0, "bank": "-50"}).status_code == 200
+
+
 def test_every_report_with_debts_and_a_lettered_apartment(client, building, monkeypatch):
     """„12А“ next to „1“ among the debtors made the monthly and the period report
     fail, and so did "</b>" in a name; dates and months were printed as 2026-01."""
