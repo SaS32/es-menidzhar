@@ -1,4 +1,5 @@
 # The HTTP layer: guards, validation, exports, PDFs.
+import re
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
@@ -120,6 +121,46 @@ def test_every_money_field_refuses_an_unclear_amount(client, building):
                 r = getattr(client, method)(url, json={**data, name: typed})
                 assert r.status_code == 400, (url, name, typed)
     assert client.get("/api/audit").get_json()["total"] == before      # nothing was saved
+
+
+def test_every_report_with_debts_and_a_lettered_apartment(client, building, monkeypatch):
+    """„12А“ next to „1“ among the debtors made the monthly and the period report
+    fail, and so did "</b>" in a name; dates and months were printed as 2026-01."""
+    from reports import pdf_generator as pdf
+    texts, paragraph, document = [], pdf._p, pdf.SimpleDocTemplate
+    def printed(*a, **k):
+        p = paragraph(*a, **k)
+        texts.append(p.getPlainText())
+        return p
+    monkeypatch.setattr(pdf, "_p", printed)
+    monkeypatch.setattr(pdf, "SimpleDocTemplate", lambda *a, **k: (
+        texts.append(k["title"]), document(*a, **k))[1])
+
+    a1, _ = building
+    a3 = core.create_apartment("12А", 2, 50, 3.0, 0, "")
+    core.save_owner(a3, "Ана </b> & Ко <ana@example.com>", "", "", "", "", "")
+    for period in ("2026-01", "2026-02"):
+        core.generate_monthly_fees(period)
+    fid = fee_of(a1, "2026-01")["id"]
+    core.pay_fee(fid, 5, "2026-01-10", "cash")
+
+    def report(url, **data):
+        texts.clear()
+        r = client.post("/api/reports/" + url, json=data)
+        assert r.status_code == 200, (url, r.get_json())
+        assert not re.search(r"\d{4}-\d\d", " ".join(texts)), (url, texts)
+        return texts
+
+    report("generate/2026-01")
+    t = report("generate-range", period_from="2026-01", period_to="2026-02")
+    assert [x for x in t if x.startswith("№ ")] == ["№ 1", "№ 2", "№ 12А"]
+    assert t.count("Януари – Февруари 2026") == 3
+    t = report("generate-cash", date_from="2026-01-01", date_to="2026-01-31")
+    assert "Период: 01.01.2026 — 31.01.2026" in t
+    assert "Ана </b> & Ко <ana@example.com>" in " ".join(report("generate-residents"))
+    assert "Ана </b> & Ко <ana@example.com>" in " ".join(report(f"generate-statement/{a3}"))
+    report(f"generate-statement/{a1}")
+    report(f"generate-receipt/{fid}")
 
 
 def test_pay_and_documents(client, building):

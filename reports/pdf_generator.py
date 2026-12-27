@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from html import escape
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import cm
@@ -15,7 +16,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
 import core
 from core.accounting import summarise_fees
-from core.formats import MONTH_BG, date_bg, period_bg
+from core.formats import MONTH_BG, date_bg, period_bg, period_ranges
 
 # ── Font registration ──────────────────────────────────────────────────────────
 #
@@ -80,7 +81,8 @@ _LIGHT = colors.HexColor("#F5F5F5")  # header row background
 
 def _p(text, bold=False, size=9, align=TA_LEFT,
        before=0, after=2, color=_BLACK):
-    """Return a Paragraph.
+    """Return a Paragraph. The text is printed as it is: reportlab would read
+    "<" and "&" in a name or a note as markup, drop the words or stop.
 
     Debug: blank text in PDF → font missing Cyrillic (check FONT_REG fallback).
     """
@@ -95,7 +97,7 @@ def _p(text, bold=False, size=9, align=TA_LEFT,
         leading=size * 1.4,
         wordWrap="LTR",
     )
-    return Paragraph(text, st)
+    return Paragraph(escape(text, quote=False), st)
 
 
 # ── Table style helpers ────────────────────────────────────────────────────────
@@ -193,7 +195,7 @@ def _income_table(fee_income, income_txns, total_income):
 
     # Row 1 — fee collections (main ES income source)
     rows.append([
-        _p("1.&nbsp;&nbsp;Приходи от вноски за управление и поддържане "
+        _p("1.\u00a0\u00a0Приходи от вноски за управление и поддържане "
            "на общите части на етажната собственост"),
         _p(_fmt(fee_income), align=TA_RIGHT),
     ])
@@ -202,7 +204,7 @@ def _income_table(fee_income, income_txns, total_income):
     for i, t in enumerate(income_txns, start=2):
         desc = t["description"] or "Приход"
         rows.append([
-            _p(f"{i}.&nbsp;&nbsp;{desc}"),
+            _p(f"{i}.\u00a0\u00a0{desc}"),
             _p(_fmt(t["amount"]), align=TA_RIGHT),
         ])
 
@@ -252,7 +254,7 @@ def _expense_table(all_categories, actuals_by_name, total_expenses):
             continue
         i += 1
         rows.append([
-            _p(f"{i}.&nbsp;&nbsp;{name}"),
+            _p(f"{i}.\u00a0\u00a0{name}"),
             _p(_fmt(amount), align=TA_RIGHT),
         ])
 
@@ -331,7 +333,7 @@ def _unpaid_table(unpaid):
     Input rows have: number (apt), period (YYYY-MM), owed.
     'owed' = final_amount − paid_amount, so partially paid fees appear here
     with their remaining balance. We group by apartment number, sum all owed
-    amounts, and list the individual periods as a comma-separated detail.
+    amounts, and list the months, joined into ranges where they follow each other.
 
     Columns: Апартамент | Периоди | Общо задължение
 
@@ -353,13 +355,11 @@ def _unpaid_table(unpaid):
         _p("Общо задължение", bold=True, align=TA_CENTER, size=8),
     ]]
 
-    # Sort by apartment number (numeric)
-    for num in sorted(agg, key=lambda x: int(x) if x.isdigit() else x):
-        data   = agg[num]
-        periods_str = ", ".join(sorted(data["periods"]))
+    # The rows arrive sorted by apartment and month (get_period_summary).
+    for num, data in agg.items():
         rows.append([
             _p(f"№ {num}",     size=8, align=TA_CENTER),
-            _p(periods_str,    size=8, align=TA_LEFT),
+            _p(period_ranges(data["periods"]), size=8, align=TA_LEFT),
             _p(_fmt(data["total"]), size=8, bold=True, align=TA_RIGHT),
         ])
 
@@ -439,7 +439,7 @@ def generate_monthly_report(period, output_dir=None):
         filepath, pagesize=A4,
         topMargin=2*cm, bottomMargin=2.5*cm,
         leftMargin=2*cm, rightMargin=2*cm,
-        title=f"Отчет {period}",
+        title=f"Отчет {period_bg(period)}",
     )
 
     story = []
@@ -496,7 +496,7 @@ def generate_monthly_report(period, output_dir=None):
         story.append(_fees_table(fees))
         totals = summarise_fees(fees)
         story.append(_p(
-            f"Постъпило: {_fmt(totals['paid'])}&nbsp;&nbsp;"
+            f"Постъпило: {_fmt(totals['paid'])}\u00a0\u00a0"
             f"Дължимо: {_fmt(totals['outstanding'])}",
             size=8, color=_GREY, before=4, after=6,
         ))
@@ -511,7 +511,7 @@ def generate_monthly_report(period, output_dir=None):
     # ── ПОДПИС ─────────────────────────────────────────────────────────────────
     story.append(Spacer(1, 1.0*cm))
     story.append(_p(
-        "Управителят: &nbsp;.............................................",
+        "Управителят: \u00a0.............................................",
         size=10, before=4, after=2,
     ))
     story.append(_p("(подпис)", size=8, color=_GREY, after=4))
@@ -586,7 +586,7 @@ def generate_range_report(period_from, period_to, output_dir=None):
         filepath, pagesize=A4,
         topMargin=2*cm, bottomMargin=2.5*cm,
         leftMargin=2*cm, rightMargin=2*cm,
-        title=f"Отчет {period_from}–{period_to}",
+        title=f"Отчет {range_lbl}",
     )
 
     story = []
@@ -640,8 +640,8 @@ def generate_range_report(period_from, period_to, output_dir=None):
         totals = summarise_fees(fees)
         story.append(_p(
             f"Общо за периода — "
-            f"Начислено: {_fmt(totals['total_final'])}&nbsp;&nbsp;"
-            f"Постъпило: {_fmt(totals['paid'])}&nbsp;&nbsp;"
+            f"Начислено: {_fmt(totals['total_final'])}\u00a0\u00a0"
+            f"Постъпило: {_fmt(totals['paid'])}\u00a0\u00a0"
             f"Дължимо: {_fmt(totals['outstanding'])}",
             size=8, color=_GREY, after=6,
         ))
@@ -656,7 +656,7 @@ def generate_range_report(period_from, period_to, output_dir=None):
     # ── ПОДПИС ─────────────────────────────────────────────────────────────────
     story.append(Spacer(1, 1.0*cm))
     story.append(_p(
-        "Управителят: &nbsp;.............................................",
+        "Управителят: \u00a0.............................................",
         size=10, before=4, after=2,
     ))
     story.append(_p("(подпис)", size=8, color=_GREY, after=4))
@@ -810,7 +810,7 @@ def generate_residents_report(output_dir=None):
     # ── Footer ─────────────────────────────────────────────────────────────────
     story.append(Spacer(1, 1.0*cm))
     story.append(_p(
-        "Управителят: &nbsp;.............................................",
+        "Управителят: \u00a0.............................................",
         size=10, before=4, after=2,
     ))
     story.append(_p("(подпис)", size=8, color=_GREY, after=4))
@@ -852,13 +852,13 @@ def generate_cash_report(date_from, date_to, output_dir=None):
         filepath, pagesize=A4,
         topMargin=2*cm, bottomMargin=2.5*cm,
         leftMargin=2*cm, rightMargin=2*cm,
-        title=f"Касов отчет {date_from}-{date_to}",
+        title=f"Касов отчет {date_bg(date_from)} — {date_bg(date_to)}",
     )
 
     story = []
 
     story.append(_p("ВЪТРЕШЕН КАСОВ ОТЧЕТ", bold=True, size=13, align=TA_CENTER, after=4))
-    story.append(_p(f"Период: {date_from} — {date_to}",
+    story.append(_p(f"Период: {date_bg(date_from)} — {date_bg(date_to)}",
                     size=10, align=TA_CENTER, color=_GREY, after=10))
     story.append(HRFlowable(width="100%", thickness=1, color=_BLACK))
     story.append(Spacer(1, 0.4*cm))
@@ -975,7 +975,7 @@ def generate_cash_report(date_from, date_to, output_dir=None):
     story.append(KeepTogether([
         Table(bal_rows, colWidths=[_CL, _CR], style=bal_style),
         Spacer(1, 1.0*cm),
-        _p("Касиер: &nbsp;.............................................",
+        _p("Касиер: \u00a0.............................................",
            size=10, before=4, after=2),
         _p("(подпис)", size=8, color=_GREY, after=4),
     ]))
@@ -1127,7 +1127,7 @@ def generate_fee_receipt(fee_id, output_dir=None):
     doc = SimpleDocTemplate(
         filepath, pagesize=A4,
         topMargin=2*cm, bottomMargin=2.5*cm, leftMargin=2*cm, rightMargin=2*cm,
-        title=f"Квитанция ап. {number} {period}",
+        title=f"Квитанция ап. {number}, {period_bg(period)}",
     )
 
     receipt_no = f"№ {fee_id} / " + datetime.now().strftime("%d.%m.%Y")

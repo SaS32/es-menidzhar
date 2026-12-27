@@ -1,6 +1,6 @@
 # How typed numbers are read and how amounts, dates and months are shown.
 import pytest
-from core import date_bg, money_bg, parse_number, period_bg
+from core import date_bg, money_bg, parse_number, period_bg, period_ranges
 
 
 @pytest.mark.parametrize("typed, number", [
@@ -45,3 +45,11 @@ def test_show():
     assert (date_bg("утре"), date_bg(None), date_bg("")) == ("утре", "", "")
     assert period_bg("2026-01") == "Януари 2026"
     assert (period_bg("2026-13"), period_bg(None)) == ("2026-13", "")
+
+
+def test_months_in_a_row_become_a_range():
+    assert period_ranges([]) == ""
+    assert period_ranges(["2026-12"]) == "Декември 2026"
+    assert period_ranges(["2026-10", "2026-11", "2026-12"]) == "Октомври – Декември 2026"
+    assert period_ranges(["2025-12", "2026-01", "2026-02", "2026-05"]) == \
+        "Декември 2025 – Февруари 2026, Май 2026"

@@ -77,3 +77,21 @@ def period_bg(period):
     """2026-12 → Декември 2026. Text that is not a month comes back unchanged."""
     m = re.fullmatch(r"(\d{4})-(0[1-9]|1[0-2])", str(period or ""))
     return f"{MONTH_BG[int(m[2])]} {m[1]}" if m else str(period or "")
+
+
+def period_ranges(periods):
+    """Sorted months as text: "Декември 2025 – Февруари 2026, Май 2026"."""
+    runs = []                                      # [first, last, number of the last]
+    for p in periods:
+        nr = int(p[:4]) * 12 + int(p[5:7])
+        if runs and nr == runs[-1][2] + 1:
+            runs[-1][1:] = p, nr
+        else:
+            runs.append([p, p, nr])
+    texts = []
+    for first, last, _ in runs:
+        start, end = period_bg(first), period_bg(last)
+        if first[:4] == last[:4]:
+            start = start.split(" ")[0]            # Януари – Февруари 2026
+        texts.append(end if first == last else f"{start} – {end}")
+    return ", ".join(texts)
